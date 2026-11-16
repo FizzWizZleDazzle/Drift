@@ -42,6 +42,7 @@ log("wave " + string(waves.count) + " with " + string(enemies.len()) + " enemies
 - frames per second, the frame time in milliseconds and a graph of the last 120 frames, with lines at 60 and 30 frames per second;
 - the time the engine's phases took last frame (update and render, then each phase);
 - draw calls, sprites drawn, entities, physics bodies and, in the browser, the memory the page uses;
+- the systems that are off because of an error, and those that have not run yet with why (a `run_if` that has not held, a state not entered);
 - warnings and errors from the last ten seconds, the latest four;
 - the time mode when frozen or slowed, resource fields you watch and lines you print;
 - a menu of the debug views, slow motion and freeze: click a row to switch it.
@@ -117,7 +118,9 @@ Press **F1** in a running game, in the browser too, to show or hide the engine's
 
 ## Errors while running
 
-When a system raises an error it does not catch, Drift discards that system's changes and commands from that call, logs the error, and turns the system off for the rest of the run. The other systems keep running. A compile error stops the game before it starts and names the file and line.
+When a system raises an error it does not catch, Drift discards that system's changes and commands from that call, logs the error with its file, line and that line of code, and turns the system off for the rest of the run. The other systems keep running. A web page shows a banner naming the systems that are off and why until they run again. A compile error stops the game before it starts and lists every compile error with its file, line and column.
+
+When the game starts, the terminal shows how many of the systems the game's files mark `@system` the game has. A system in a file the entry does not import, or one that takes a resource that is never built, is named there and in [`drift check`](../reference/cli.md#drift-check).
 
 On a page built with `drift build --web --dev`, fix the code and build again: the page [hot reloads](publishing.md#hot-reload-while-you-work) the game without losing its state, and a system that was turned off by an error runs again with its new code. A change that does not compile leaves the game running the code it had and shows the error over it.
 

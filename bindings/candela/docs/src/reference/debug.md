@@ -4,10 +4,10 @@
 # Debug Overlay: drift/debug
 
 An on-screen overlay, debug views and time controls that work in every build, the browser
-included: frames per second, a frame time graph, time per engine phase, counters, recent
-warnings and errors, watched resource fields and printed lines, with a menu and keys for the
-views, slow motion, freezing and stepping. Debug views draw after lighting and post effects,
-so they stay readable in a dark, lit game.
+included: frames per second, a frame time graph, time per engine phase, counters, the systems
+that do not run and why, recent warnings and errors, watched resource fields and printed
+lines, with a menu and keys for the views, slow motion, freezing and stepping. Debug views
+draw after lighting and post effects, so they stay readable in a dark, lit game.
 
 ```rust
 import "drift" { * };
@@ -160,5 +160,6 @@ fn dbg_overlay(d: Debug, time: Time, draw: Draw, win: Window, input: Input)
 A system the module adds: it runs in every game that imports the module.
 
 Draws the overlay while `shown`: frames per second and a frame time graph, time per engine
-phase, counters, recent warnings and errors, the time mode, watched fields, printed lines,
-and the menu of views. Printed lines age even while it is hidden.
+phase, counters, the time mode, watched fields, printed lines, the systems that do not run
+and why, recent warnings and errors, and the menu of views. Printed lines age even while it
+is hidden.

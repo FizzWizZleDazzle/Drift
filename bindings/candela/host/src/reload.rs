@@ -85,6 +85,10 @@ impl Host {
     /// are the old program's script components. Returns notes for the log,
     /// or the value that cannot move.
     fn take_over(&mut self, old: &Host, stores: &HashMap<String, BTreeMap<u64, Value>>) -> Result<Vec<String>, String> {
+        // What has run already counts as run, so the overlay does not list
+        // the whole game as not run yet after every save.
+        self.ran = old.ran.clone();
+        self.clock = old.clock;
         let mut notes = Vec::new();
 
         // Script components, entity by entity.

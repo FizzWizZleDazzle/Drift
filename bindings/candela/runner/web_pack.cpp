@@ -324,7 +324,7 @@ bool buildWebPage(const std::string& folderArg, const std::string& outArg, const
             files.push_back(std::move(built));
             compiled = files.back().path;
         } else {
-            notCompiled = why.substr(0, why.find('\n'));
+            notCompiled = why;
         }
     }
     std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.path < b.path; });
@@ -507,7 +507,7 @@ bool buildWebPage(const std::string& folderArg, const std::string& outArg, const
     size_t scripts = files.size() - assetCount - (compiled.empty() ? 0 : 1);
     summary = out.string() + ": " + written + " (" + std::to_string(scripts) + " scripts and settings, " +
               std::to_string(assetCount) + " assets" + (compiled.empty() ? "" : ", compiled") + ")";
-    if (!notCompiled.empty()) summary += "\nThe page compiles the scripts when it loads: " + notCompiled;
+    if (!notCompiled.empty()) summary += "\nThe scripts could not be compiled here, so the page compiles them when it loads:\n" + notCompiled;
     return true;
 }
 

@@ -19,16 +19,18 @@ These only warn; the game runs without what they name:
 
 | Warning | Meaning |
 |---------|---------|
-| `drift_settings_without_defaults` | A `@settings` struct cannot be built from its defaults, so its `drift.toml` section is never read: a field has no default, a default does not compile, or the entry's scope cannot name the struct because it is imported only through a namespace (`import "tuning.cdl" as tuning;`). Import it by name, as `import "tuning.cdl" { Tuning };` |
-| `drift_resource_not_in_scope` | A `@resource` struct the entry's scope cannot name, for the same reason. It is never built from its defaults, and a system that takes it does not run until `cmd.insert_resource` adds it |
+| `drift_settings_without_defaults` | A `@settings` struct cannot be built from its defaults, so its `drift.toml` section is never read: a field has no default or a default does not compile |
+| `drift_settings_not_in_scope` | A `@settings` struct the entry cannot name, because it is imported only through a namespace (`import "tuning.cdl" as tuning;`) or not imported by the entry. It is never built and its section is never read. Import it by name in the entry, as `import "tuning.cdl" { Tuning };`. The warning lists the systems that take it, which do not run |
+| `drift_resource_not_in_scope` | A `@resource` struct the entry cannot name, for the same reason. It is never built from its defaults, and a system that takes it does not run until `cmd.insert_resource` adds it |
+| `drift_system_not_in_game` | A game file marks a function `@system`, but no file the entry imports brings it in, so it never runs. Import the file from the entry |
 | `drift_bad_setting` | A `drift.toml` value does not fit its key, such as `gravity = 900` for a pair `[0, 900]`, an empty input binding `""`, or text for a number in a `@settings` section; the key keeps its default. Also a `[render] backend` that is no renderer |
 | `drift_unknown_setting` | A `@settings` section has a key its struct has no field for |
 
-On the desktop the error prints in the terminal; in the browser it is in the developer console.
+Each error and warning names its file, line and column, shows that line with a caret under the place, and lists every compile error in the game, not only the first. On the desktop they print in the terminal; in the browser they are in the developer console, and a page that cannot start shows them. An error inside a function whose parameters have no types also names the call that gave them their types.
 
 ## While the game runs
 
-An error a system raises and does not catch stops that system: the changes it made in that call are dropped, its commands are not applied, and the log shows the error. The system stays off for the rest of the run; the other systems keep running.
+An error a system raises and does not catch stops that system: the changes it made in that call are dropped, its commands are not applied, and the log shows the error at the line of the game's code it came from, with that line. An error raised inside the `drift` module, such as a missing file in `texture(...)`, is placed at the game's call and notes where it was raised. The system stays off for the rest of the run, or until its code changes; the other systems keep running. The page shows a banner listing the systems that are off and why, and the [debug overlay](../guides/debugging.md#the-debug-overlay-in-every-build) lists them too. A system that takes a resource nothing has inserted does not run until one is; the log warns once, then notes it at most every ten seconds.
 
 Engine calls raise errors you can catch with `try` and `catch e`. The text of the error starts with its kind and goes on with what failed, such as `drift_load_failed: assets/level2.tmj`:
 

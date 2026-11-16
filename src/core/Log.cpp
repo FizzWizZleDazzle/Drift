@@ -5,6 +5,14 @@
 #include <deque>
 #include <mutex>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+// A message of several lines, such as an error with its line of source,
+// leaves as one console call, so a page's console and anything that
+// forwards it keep it together.
+EM_JS_DEPS(drift_log, "$UTF8ToString");
+#endif
+
 namespace drift {
 
 static const char* levelStrings[] = {
@@ -46,6 +54,12 @@ void log(LogLevel level, const char* fmt, ...) {
     if (n > 0) std::vsnprintf(text.data(), text.size() + 1, fmt, again);
     va_end(again);
 
+#ifdef __EMSCRIPTEN__
+    if (text.find('\n') != std::string::npos) {
+        std::string whole = std::string(levelStrings[lvl]) + " " + text;
+        EM_ASM({ var t = UTF8ToString($0); (Module['printErr'] || console.error)(t); }, whole.c_str());
+    } else
+#endif
     std::fprintf(stderr, "%s %s\n", levelStrings[lvl], text.c_str());
 
     if (level >= LogLevel::Warn) {

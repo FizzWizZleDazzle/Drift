@@ -2034,6 +2034,11 @@ EM_JS(void, web_show_error, (const char* text), {
 EM_JS(void, web_dev_status, (const char* error), {
     if (Module['driftDevStatus']) Module['driftDevStatus'](UTF8ToString(error));
 });
+// The systems that do not run because of an error, as a JSON list of
+// lines: the page shows them in a banner until the list is empty.
+EM_JS(void, web_problems, (const char* list), {
+    if (Module['driftProblems']) Module['driftProblems'](JSON.parse(UTF8ToString(list)));
+});
 EM_JS(void, web_dev_reload_page, (const char* why), {
     if (Module['driftDevReload']) Module['driftDevReload'](UTF8ToString(why));
 });
@@ -3600,6 +3605,12 @@ json service(const std::string& f, const json& a) {
         return json::array({r ? r->drawCalls() : 0, r ? r->spriteCount() : 0, physics ? physics->bodyCount() : 0,
                             heap, phases[1], phases[2], phases[3], phases[4], phases[5], phases[6]});
     }
+    if (f == "system_problems") {
+#ifdef __EMSCRIPTEN__
+        web_problems(a.at(0).dump().c_str());
+#endif
+        return nullptr;
+    }
     if (f == "log_recent") {
         // warnings and errors newer than `within` seconds, at most `count`,
         // oldest first, each "warning: ..." or "error: ..."
@@ -3627,8 +3638,13 @@ json service(const std::string& f, const json& a) {
 
 extern "C" {
 
+// level 0 info, 1 warning, 2 error, 3 a note the terminal always shows
+// but that is not a problem (the line saying which systems run).
 void drift_bridge_log(int32_t level, const char* message) {
-    if (level >= 2) DRIFT_LOG_ERROR("%s", message);
+    if (level == 3) {
+        std::printf("[drift] %s\n", message);
+        std::fflush(stdout);
+    } else if (level >= 2) DRIFT_LOG_ERROR("%s", message);
     else if (level == 1) DRIFT_LOG_WARN("%s", message);
     else DRIFT_LOG_INFO("%s", message);
 }

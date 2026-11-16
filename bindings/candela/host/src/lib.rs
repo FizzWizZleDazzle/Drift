@@ -20,6 +20,7 @@ use std::ffi::{c_char, CStr, CString};
 
 mod check;
 mod reload;
+mod report;
 mod wire;
 
 // ---- The C++ side ----
@@ -762,6 +763,25 @@ fn action_error(name: &str) -> String {
     )
 }
 
+/// Why a system that should run does not.
+#[derive(Clone, Debug, PartialEq)]
+struct Down {
+    /// One line: the system, where, and why.
+    line: String,
+    /// An error to fix, shown on the page; otherwise the system waits for
+    /// something the game may still do, such as insert a resource.
+    error: bool,
+}
+
+/// How often a problem that comes back every frame is logged again.
+const REPEAT_EVERY: f64 = 10.0;
+
+thread_local! {
+    /// The systems that do not run and why, for the overlay
+    /// (`drift::systems_down`): errors first.
+    static DOWN_LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 fn queue(c: Command) {
     QUEUE.with(|q| q.borrow_mut().push(c));
 }
@@ -809,6 +829,23 @@ struct Host {
     /// Systems turned off because they raised an error; a reload with new
     /// code turns them on again.
     failed: HashSet<String>,
+    /// Why each system that should run does not: system name -> the
+    /// problem. Shown on the page, in the overlay and in the log.
+    down: BTreeMap<String, Down>,
+    /// Problems logged at most once per `REPEAT_EVERY` seconds: key -> when
+    /// last logged and how many times it came again since.
+    repeats: HashMap<String, (f64, u64)>,
+    /// Real seconds since the game started, for `repeats`.
+    clock: f64,
+    /// Systems that have run at least once, and why each of the others has
+    /// not yet (a run_if that has not held, a state not entered), for the
+    /// overlay: a condition that never passes is not an error, but it is
+    /// what to look at when a system seems not to run.
+    ran: HashSet<String>,
+    idle: BTreeMap<String, String>,
+    /// Why the structs that cannot be built from their defaults cannot be:
+    /// struct name -> the reason. A system that takes one does not run.
+    unbuilt: HashMap<String, String>,
     /// After a reload: startup systems the old program did not have, which
     /// run once at the next frame, and states entered without their
     /// on_enter systems having run.
@@ -829,11 +866,13 @@ enum Prog {
 struct Raised {
     code: String,
     message: String,
+    /// Where it was raised, and the places it is about.
+    diagnostic: Option<Diagnostic>,
 }
 
 impl From<Diagnostic> for Raised {
     fn from(d: Diagnostic) -> Self {
-        Raised { code: d.code, message: d.message }
+        Raised { code: d.code.clone(), message: d.message.clone(), diagnostic: Some(d) }
     }
 }
 
@@ -841,8 +880,24 @@ impl From<candela::CallError> for Raised {
     fn from(e: candela::CallError) -> Self {
         match e {
             candela::CallError::Runtime(d) => d.into(),
-            other => Raised { code: String::from("host_call"), message: other.to_string() },
+            other => Raised { code: String::from("host_call"), message: other.to_string(), diagnostic: None },
         }
+    }
+}
+
+impl Raised {
+    /// The error for the log: where it was raised with that line of source,
+    /// `lead` before its message.
+    fn describe(&self, lead: &str) -> String {
+        match &self.diagnostic {
+            Some(d) => report::describe(&report::from_game_code(d), lead),
+            None => format!("{lead}{} [{}]", self.message, self.code),
+        }
+    }
+
+    /// Where in the game's code it was raised, as `path:line:column`, or "".
+    fn at(&self) -> String {
+        self.diagnostic.as_ref().map(|d| report::where_of(&report::from_game_code(d))).unwrap_or_default()
     }
 }
 
@@ -921,6 +976,11 @@ fn generic(name: &str) -> Option<(&str, Vec<String>)> {
     }
     args.push(inner[start..].trim().to_owned());
     Some((base, args))
+}
+
+/// The `drift_...` code a load's message starts with.
+fn check_code(message: &str) -> String {
+    message.split(':').next().filter(|c| c.starts_with("drift_")).unwrap_or("drift_check").to_owned()
 }
 
 fn bare(name: &str) -> &str {
@@ -1580,6 +1640,92 @@ impl Host {
         }
     }
 
+    /// Logs a problem that may come again every frame: the first time at
+    /// once, then at most every REPEAT_EVERY seconds with how many times it
+    /// came back since, so it is never silenced and never floods the log.
+    fn log_limited(&mut self, key: &str, level: i32, text: &str) {
+        match self.repeats.get_mut(key) {
+            None => {
+                self.repeats.insert(key.to_owned(), (self.clock, 0));
+                log(level, text);
+            }
+            Some((last, again)) => {
+                *again += 1;
+                if self.clock - *last >= REPEAT_EVERY {
+                    // A warning is said once; its repeats are notes.
+                    let level = if level == 1 { 0 } else { level };
+                    log(level, &format!("{text}\n(again {again} times in the last {:.0} s)", self.clock - *last));
+                    *last = self.clock;
+                    *again = 0;
+                }
+            }
+        }
+    }
+
+    /// Records why `system` does not run, and tells the page and the
+    /// overlay when that changed.
+    fn set_down(&mut self, system: &str, down: Option<Down>) {
+        let changed = match &down {
+            Some(d) => self.down.get(system) != Some(d),
+            None => self.down.contains_key(system),
+        };
+        if !changed {
+            return;
+        }
+        match down {
+            Some(d) => self.down.insert(system.to_owned(), d),
+            None => self.down.remove(system),
+        };
+        self.publish_down();
+    }
+
+    /// Hands the systems that do not run to the page (a banner that stays
+    /// until they are fixed) and to the overlay.
+    fn publish_down(&self) {
+        let mut lines: Vec<(bool, String)> = self.down.values().map(|d| (!d.error, d.line.clone())).collect();
+        lines.sort();
+        let errors: Vec<&String> = lines.iter().filter(|(waiting, _)| !waiting).map(|(_, l)| l).collect();
+        call("system_problems", json!([errors]));
+        let mut shown: Vec<String> = lines.into_iter().map(|(_, l)| l).collect();
+        if !self.idle.is_empty() {
+            let waiting: Vec<String> = self.idle.iter().map(|(n, why)| format!("{n} ({why})")).collect();
+            shown.push(format!("not run yet: {}", waiting.join(", ")));
+        }
+        DOWN_LINES.with(|d| *d.borrow_mut() = shown);
+    }
+
+    /// Notes why `sys` did not run this frame, until it first runs.
+    fn note_idle(&mut self, sys: &System, why: impl FnOnce() -> String) {
+        if self.ran.contains(&sys.name) || self.idle.contains_key(&sys.name) {
+            return;
+        }
+        self.idle.insert(sys.name.clone(), why());
+        self.publish_down();
+    }
+
+    /// A resource `sys` takes that is not there, with why, or None when it
+    /// has every one.
+    fn missing_resource(&self, sys: &System) -> Option<Down> {
+        for p in &sys.params {
+            let Param::Resource(name) = p else { continue };
+            if self.resources.contains_key(name) {
+                continue;
+            }
+            let shown = bare(name);
+            return Some(match self.unbuilt.get(name) {
+                Some(why) => Down { line: format!("{} does not run: it takes {shown}, which is never built: {why}", sys.name), error: true },
+                None => Down {
+                    line: format!(
+                        "{} does not run yet: it takes {shown}, which nothing has inserted; it runs once cmd.insert_resource({shown} {{ ... }}) adds it",
+                        sys.name
+                    ),
+                    error: false,
+                },
+            });
+        }
+        None
+    }
+
     /// Whether every run_if condition of the system holds this frame. A
     /// condition is a function over resources; what it changes is discarded.
     fn conditions_hold(&mut self, sys: &System, time: (f64, f64, i64)) -> bool {
@@ -1601,9 +1747,13 @@ impl Host {
                         false
                     }
                     Err(d) => {
-                        if self.reported.insert(format!("cond:{name}")) {
-                            log(2, &format!("run_if: {name} raised {}: {}", d.code, d.message));
-                        }
+                        let text = d.describe(&format!("run_if condition {name} of {} raised: ", sys.name));
+                        self.log_limited(&format!("cond:{name}:{}", d.code), 2, &text);
+                        let at = d.at();
+                        self.set_down(&sys.name, Some(Down {
+                            line: format!("{} does not run: its run_if condition {name} raised {} at {at}: {}", sys.name, d.code, report::first_line(&d.message)),
+                            error: true,
+                        }));
                         false
                     }
                 },
@@ -1664,10 +1814,27 @@ impl Host {
         if !sys.in_state.is_empty()
             && !sys.in_state.iter().any(|(e, v)| self.states.get(e).is_some_and(|s| &s.now == v))
         {
+            let states: Vec<String> = sys.in_state.iter().map(|(e, v)| format!("{e}::{v}")).collect();
+            self.note_idle(&sys, || format!("in_state {}", states.join(", ")));
             return;
         }
         if !self.conditions_hold(&sys, time) {
+            if !self.down.contains_key(&sys.name) {
+                self.note_idle(&sys, || format!("run_if {} has not held", sys.run_if.join(", ")));
+            }
             return;
+        }
+        if let Some(down) = self.missing_resource(&sys) {
+            let level = if down.error { 2 } else { 1 };
+            self.log_limited(&format!("missing:{}", sys.name), level, &down.line);
+            self.set_down(&sys.name, Some(down));
+            return;
+        }
+        if self.down.contains_key(&sys.name) {
+            self.set_down(&sys.name, None);
+        }
+        if self.ran.insert(sys.name.clone()) && self.idle.remove(&sys.name).is_some() {
+            self.publish_down();
         }
         let mark = self.next_seq;
         // The resources the last call of this system left unchanged, valid
@@ -1696,10 +1863,19 @@ impl Host {
                 }
                 Err(d) => {
                     QUEUE.with(|q| q.borrow_mut().clear());
-                    log(2, &format!("{} raised {}: {}", sys.name, d.code, d.message));
+                    log(2, &format!(
+                        "{}\nThe system {} is off until its code changes; the rest of the game keeps running.",
+                        d.describe(&format!("system {} raised: ", sys.name)),
+                        sys.name
+                    ));
                     self.systems[index].enabled = false;
                     self.failed.insert(sys.name.clone());
                     SWITCHES.with(|w| w.borrow_mut().insert(sys.name.clone(), false));
+                    let at = d.at();
+                    self.set_down(&sys.name, Some(Down {
+                        line: format!("{} is off: it raised {} at {at}: {}", sys.name, d.code, report::first_line(&d.message)),
+                        error: true,
+                    }));
                     break;
                 }
             }
@@ -1719,6 +1895,7 @@ impl Host {
         // Components of scenes the engine reloaded between frames.
         self.apply_scene_components();
         self.condition_cache.clear();
+        self.clock += self.time_scale.1;
         // Entities the engine removed (a Lifetime ran out, a parent went).
         STORES.with(|s| {
             for store in s.borrow_mut().values_mut() {
@@ -1862,7 +2039,9 @@ impl Host {
         SWITCHES.with(|w| *w.borrow_mut() = self.systems.iter().map(|s| (s.name.clone(), s.enabled)).collect());
         self.next_seq = 0;
         self.started = false;
-        self.failed.clear();
+        for name in std::mem::take(&mut self.failed) {
+            self.set_down(&name, None);
+        }
     }
 }
 
@@ -1989,16 +2168,30 @@ fn order(systems: Vec<System>) -> Result<Vec<System>, String> {
     Ok(out.into_iter().map(|i| systems[i].clone()).collect())
 }
 
-fn line_of(src: &str, offset: usize) -> usize {
-    src[..offset.min(src.len())].matches('\n').count() + 1
+/// Every compile error in the game, the one the compile stopped at first:
+/// a compile ends at its first error, so a check of the scripts, which goes
+/// on past errors in function bodies, finds the rest. Only a game that does
+/// not compile pays for the check.
+fn every_error(d: &Diagnostic, entry: &str, src: &str, module_dir: &str) -> Vec<Diagnostic> {
+    let main = if src.contains("fn main(") { "" } else { "\nfn main() {}\n" };
+    let mut all = match engine(module_dir).check(&format!("{src}{main}"), entry) {
+        Err(found) => found,
+        Ok(_) => Vec::new(),
+    };
+    all.retain(|e| e != d);
+    all.insert(0, d.clone());
+    all
 }
 
-fn report(d: &Diagnostic, entry: &str, src: &str) -> String {
-    if d.filename == entry || d.filename.is_empty() {
-        format!("{}:{}: {} [{}]", entry, line_of(src, d.span.start), d.message, d.code)
-    } else {
-        format!("{}: {} [{}]", d.filename, d.message, d.code)
+/// The compile errors of the game for the terminal and the page, each with
+/// its place and line of source.
+fn compile_report(d: &Diagnostic, entry: &str, src: &str, module_dir: &str) -> String {
+    let all = every_error(d, entry, src, module_dir);
+    let mut out = all.iter().map(|d| report::describe(d, "")).collect::<Vec<_>>().join("\n\n");
+    if all.len() > 1 {
+        out.push_str(&format!("\n\n{} errors in all", all.len()));
     }
+    out
 }
 
 fn host_error(e: impl std::fmt::Display) -> HostError {
@@ -2098,6 +2291,10 @@ fn register_hosts<H: Hosts>(e: &mut H) {
         SWITCHES.with(|w| w.borrow().get(name).copied().unwrap_or(false))
     });
     e.register_host_fn("drift", "restart", || queue(Command::Restart));
+    // The systems that do not run and why, for the debug overlay.
+    e.register_host_fn_typed("drift", "systems_down", Vec::new(), HostType::Array(Box::new(HostType::String)), |_| {
+        Ok(Value::Array(DOWN_LINES.with(|d| d.borrow().iter().map(|l| Value::from(l.as_str())).collect())))
+    });
     e.register_host_fn("drift", "scene_save", |path: String, root: i64| queue(Command::SaveScene(path, root as u64)));
     e.register_host_fn_variadic("drift", "spawn_bundle", move |a| {
         let id = v(a, 0).as_i64().ok_or_else(|| host_error("spawn needs an entity"))? as u64;
@@ -2785,6 +2982,12 @@ fn read_game(entry: &str, module_dir: &str) -> Result<Reading, Unread> {
         initial_enabled: Vec::new(),
         restart_pending: false,
         failed: HashSet::new(),
+        down: BTreeMap::new(),
+        repeats: HashMap::new(),
+        clock: 0.0,
+        unbuilt: HashMap::new(),
+        ran: HashSet::new(),
+        idle: BTreeMap::new(),
         pending_startup: Vec::new(),
         pending_enter: Vec::new(),
         reported: HashSet::new(),
@@ -2812,36 +3015,38 @@ fn read_game(entry: &str, module_dir: &str) -> Result<Reading, Unread> {
 
     // A resource that cannot be built from its defaults: settings always
     // should be, and a resource the game's own scope cannot name is one it
-    // did not mean to leave out.
+    // did not mean to leave out. The warnings are written once the systems
+    // are read, to name the ones that do not run because of it.
+    let mut unbuilt_warnings: Vec<(String, String)> = Vec::new();
     for (id, why) in &unbuildable {
         let name = host.types.struct_name(*id).to_owned();
+        let shown = bare(&name).to_owned();
+        let file = check::declared_in(entry, "struct", &shown).unwrap_or_default();
+        let out_of_scope = why.code.starts_with("unknown");
+        let import = if file.is_empty() {
+            format!("import it by name in {}, as import \"file.cdl\" {{ {shown} }};", report::shown_path(entry))
+        } else {
+            format!("import it by name in {}: import \"{file}\" {{ {shown} }}; (an import as a namespace or of other names does not bring it in)", report::shown_path(entry))
+        };
         if let Some((_, section)) = settings.iter().find(|(s, _)| s == id) {
-            warnings.push(Finding {
-                item: Item::Struct(name.clone()),
-                message: if why.code.starts_with("unknown") {
-                    format!(
-                        "drift_settings_without_defaults: {name} [{}] is not in the entry's scope ({}), so it is never built and its section is never read. Import it by name, as import \"file.cdl\" {{ {} }};, not only through a namespace",
-                        section.clone().unwrap_or_default(),
-                        why.message,
-                        bare(&name)
-                    )
-                } else {
-                    format!(
-                        "drift_settings_without_defaults: {name} [{}] cannot be built from its defaults, so its section is never read: {}",
-                        section.clone().unwrap_or_default(),
-                        why.message
-                    )
-                },
-            });
-        } else if resources_list.iter().any(|(r, _)| r == id) && why.code.starts_with("unknown") {
-            warnings.push(Finding {
-                item: Item::Struct(name.clone()),
-                message: format!(
-                    "drift_resource_not_in_scope: {name} is a @resource the entry's scope cannot name ({}), so it is never built from its defaults and systems that take it do not run until cmd.insert_resource adds it. Import it by name, as import \"file.cdl\" {{ {} }};",
-                    why.message,
-                    bare(&name)
-                ),
-            });
+            let section = section.clone().unwrap_or_default();
+            if out_of_scope {
+                host.unbuilt.insert(name.clone(), format!("the entry cannot name it; {import}"));
+                unbuilt_warnings.push((name.clone(), format!(
+                    "drift_settings_not_in_scope: {shown} is a @settings struct the entry cannot name, so it is never built and [{section}] in drift.toml is never read. To fix it, {import}"
+                )));
+            } else {
+                host.unbuilt.insert(name.clone(), format!("its defaults do not compile: {}", report::first_line(&why.message)));
+                unbuilt_warnings.push((name.clone(), format!(
+                    "drift_settings_without_defaults: {shown} [{section}] cannot be built from its defaults, so [{section}] is never read: {}",
+                    report::describe(why, "")
+                )));
+            }
+        } else if resources_list.iter().any(|(r, _)| r == id) && out_of_scope {
+            host.unbuilt.insert(name.clone(), format!("the entry cannot name it; {import}"));
+            unbuilt_warnings.push((name.clone(), format!(
+                "drift_resource_not_in_scope: {shown} is a @resource the entry cannot name, so it is never built from its defaults. To fix it, {import}"
+            )));
         }
     }
 
@@ -2972,19 +3177,49 @@ fn read_game(entry: &str, module_dir: &str) -> Result<Reading, Unread> {
         Ok(ordered) => host.systems = ordered,
         Err(why) => errors.push(Finding { item: Item::Fn(why.split(": ").nth(1).unwrap_or("").split(", ").next().unwrap_or("").to_owned()), message: why }),
     }
+    for (name, message) in unbuilt_warnings {
+        let takers: Vec<&str> = host
+            .systems
+            .iter()
+            .filter(|s| s.params.iter().any(|p| matches!(p, Param::Resource(r) if *r == name)))
+            .map(|s| s.name.as_str())
+            .collect();
+        let message = if takers.is_empty() {
+            message
+        } else {
+            format!("{message}. Until then these systems do not run: {}", takers.join(", "))
+        };
+        warnings.push(Finding { item: Item::Struct(name), message });
+    }
+    // A function a game file marks @system that the game does not have:
+    // its file is not imported, or not in a way that brings it in.
+    let registered: HashSet<&str> = host.systems.iter().map(|s| bare(&s.name)).collect();
+    for (name, file) in check::marked_systems(entry) {
+        if registered.contains(name.as_str()) {
+            continue;
+        }
+        warnings.push(Finding {
+            item: Item::Fn(name.clone()),
+            message: format!(
+                "drift_system_not_in_game: {name} is marked @system in {file}, but the game does not have it, so it never runs: no file the entry imports brings it in. Import it from {}, as import \"{}\" {{ * }}; or by name",
+                report::shown_path(entry),
+                std::path::Path::new(&file).strip_prefix(std::path::Path::new(entry).parent().unwrap_or(std::path::Path::new(""))).map(|p| p.to_string_lossy().into_owned()).unwrap_or(file.clone())
+            ),
+        });
+    }
     Ok(Reading { host, resources_list, buildable, default_fn, message_ids, errors, warnings })
 }
 
 fn load(entry: &str, module_dir: &str) -> Result<Host, String> {
     let reading = read_game(entry, module_dir).map_err(|why| match why {
         Unread::NoEntry(why) => why,
-        Unread::Compile(d, src) => report(&d, entry, &src),
+        Unread::Compile(d, src) => compile_report(&d, entry, &src, module_dir),
     })?;
     if !reading.errors.is_empty() {
-        return Err(reading.errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("\n"));
+        return Err(reading.errors.iter().map(|f| check::describe_finding(entry, f)).collect::<Vec<_>>().join("\n\n"));
     }
     for w in &reading.warnings {
-        log(2, &w.message);
+        log(1, &check::describe_finding(entry, w));
     }
     let Reading { mut host, resources_list, buildable, default_fn, message_ids, .. } = reading;
     STORES.with(|s| *s.borrow_mut() = host.components.iter().map(|c| (c.clone(), BTreeMap::new())).collect());
@@ -2994,7 +3229,7 @@ fn load(entry: &str, module_dir: &str) -> Result<Host, String> {
         let mut v = host
             .program
             .call(&default_fn[&id], &[])
-            .map_err(|d| format!("{name}: building its defaults raised {}: {}", d.code, d.message))?;
+            .map_err(|d| d.describe(&format!("{name}: building its defaults raised: ")))?;
         if message_ids.contains(&id) {
             host.message_defaults.insert(name, v);
             continue;
@@ -3234,10 +3469,10 @@ fn hosts() -> HostRegistry {
 fn build(entry: &str, module_dir: &str) -> Result<Vec<u8>, String> {
     let reading = read_game(entry, module_dir).map_err(|why| match why {
         Unread::NoEntry(why) => why,
-        Unread::Compile(d, src) => report(&d, entry, &src),
+        Unread::Compile(d, src) => compile_report(&d, entry, &src, module_dir),
     })?;
     if !reading.errors.is_empty() {
-        return Err(reading.errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("\n"));
+        return Err(reading.errors.iter().map(|f| check::describe_finding(entry, f)).collect::<Vec<_>>().join("\n\n"));
     }
     let types = reading.host.types.clone();
     let src = std::fs::read_to_string(entry).map_err(|e| format!("{entry}: {e}"))?;
@@ -3282,7 +3517,7 @@ fn build(entry: &str, module_dir: &str) -> Result<Vec<u8>, String> {
     glue.push_str(&format!("\nfn __drift_defaults() -> string[] {{ return [{}]; }}\n", defaults.join(", ")));
     let source = format!("{src}{main}{glue}");
     // Compiled the way a load compiles, so what does not compile says why.
-    engine(module_dir).compile(&source, entry).map_err(|d| report(&d, entry, &src))?;
+    engine(module_dir).compile(&source, entry).map_err(|d| compile_report(&d, entry, &src, module_dir))?;
     let mut resolver = candela::compiler::imports::ImportResolver::new();
     resolver.add_package("drift", std::path::PathBuf::from(module_dir));
     if let Some(dir) = lib_dir() {
@@ -3405,8 +3640,8 @@ pub extern "C" fn drift_host_load(entry: *const c_char, module_dir: *const c_cha
     USE_BUILT.with(|u| u.set(false));
     match loaded {
         Ok(Ok(host)) => {
-            let names: Vec<&str> = host.systems.iter().map(|s| s.name.as_str()).collect();
-            log(0, &format!("Candela: {} systems: {}", names.len(), names.join(", ")));
+            log_systems(&host, &entry, "");
+            host.publish_down();
             HOST.with(|h| *h.borrow_mut() = Some(host));
             1
         }
@@ -3419,6 +3654,41 @@ pub extern "C" fn drift_host_load(entry: *const c_char, module_dir: *const c_cha
             0
         }
     }
+}
+
+/// Logs the one line that says which systems the game has: how many of
+/// those its files mark @system it registered, the ones it did not, and the
+/// drift module's own. A line about a missing system is a warning; the
+/// rest is a note the terminal always shows.
+fn log_systems(host: &Host, entry: &str, lead: &str) {
+    let marked = check::marked_systems(entry);
+    let registered: HashSet<&str> = host.systems.iter().map(|s| bare(&s.name)).collect();
+    let mine = marked.iter().filter(|(n, _)| registered.contains(n.as_str())).count();
+    let missing: Vec<String> = marked.iter().filter(|(n, _)| !registered.contains(n.as_str())).map(|(n, f)| format!("{n} ({f})")).collect();
+    let module = host.systems.len().saturating_sub(mine);
+    let startup = host.systems.iter().filter(|s| s.startup).count();
+    let blocked: Vec<String> = host
+        .systems
+        .iter()
+        .filter_map(|s| {
+            s.params.iter().find_map(|p| match p {
+                Param::Resource(r) if host.unbuilt.contains_key(r) => Some(format!("{} ({} is never built)", s.name, bare(r))),
+                _ => None,
+            })
+        })
+        .collect();
+    let mut line = format!(
+        "Candela: {lead}the game has {mine} of the {} systems its files mark @system ({startup} at startup), and {module} of the drift module",
+        marked.len()
+    );
+    if !missing.is_empty() {
+        line.push_str(&format!("; not in the game: {}", missing.join(", ")));
+    }
+    if !blocked.is_empty() {
+        line.push_str(&format!("; cannot run: {}", blocked.join(", ")));
+    }
+    log(if missing.is_empty() && blocked.is_empty() { 3 } else { 1 }, &line);
+    log(0, &format!("Candela: systems in order: {}", host.systems.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
 }
 
 /// Checks the game at `entry` the way a load reads it, without building or
@@ -3484,10 +3754,12 @@ pub extern "C" fn drift_host_reload(entry: *const c_char, module_dir: *const c_c
     let (Some(entry), Some(dir)) = (from_c(entry), from_c(module_dir)) else { return 0 };
     match std::panic::catch_unwind(|| reload::reload(&entry, &dir)) {
         Ok(Ok(notes)) => {
-            let names: Vec<String> = HOST.with(|h| {
-                h.borrow().as_ref().map(|host| host.systems.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
+            HOST.with(|h| {
+                if let Some(host) = h.borrow().as_ref() {
+                    log_systems(host, &entry, "reloaded; ");
+                    host.publish_down();
+                }
             });
-            log(0, &format!("Candela: reloaded {entry}; {} systems: {}", names.len(), names.join(", ")));
             for note in notes {
                 log(1, &format!("Candela: reload: {note}"));
             }
@@ -3514,9 +3786,82 @@ pub extern "C" fn drift_host_unload() {
     RESOURCE_VIEW.with(|r| r.borrow_mut().clear());
 }
 
+/// The C++ side, for unit tests that run without the engine: every call
+/// answers nothing.
+#[cfg(test)]
+mod bridge_for_tests {
+    use std::ffi::c_char;
+
+    #[no_mangle]
+    extern "C" fn drift_bridge_call(_f: *const c_char, _a: *const u8, _n: usize, len: *mut usize) -> *const u8 {
+        unsafe { *len = 0 };
+        std::ptr::null()
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_log(_level: i32, _message: *const c_char) {}
+    #[no_mangle]
+    extern "C" fn drift_bridge_new() -> u64 {
+        0
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_despawn(_e: u64) {}
+    #[no_mangle]
+    extern "C" fn drift_bridge_alive(_e: u64) -> i32 {
+        0
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_is_engine(_c: *const c_char) -> i32 {
+        0
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_has(_e: u64, _c: *const c_char) -> i32 {
+        0
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_get(_e: u64, _c: *const c_char, len: *mut usize) -> *const u8 {
+        unsafe { *len = 0 };
+        std::ptr::null()
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_set(_e: u64, _c: *const c_char, _d: *const u8, _n: usize) -> i32 {
+        0
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_remove(_e: u64, _c: *const c_char) {}
+    #[no_mangle]
+    extern "C" fn drift_bridge_list(_c: *const c_char, len: *mut usize) -> *const u8 {
+        unsafe { *len = 0 };
+        std::ptr::null()
+    }
+    #[no_mangle]
+    extern "C" fn drift_bridge_requires(_c: *const c_char) -> *const c_char {
+        c"[]".as_ptr()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::marked_in;
+    use super::{compile_report, engine, marked_in};
+
+    /// An error in a file the entry imports names that file, its line and
+    /// column, and shows the line with a caret, like one in the entry.
+    #[test]
+    fn an_error_in_an_imported_file_is_placed() {
+        let dir = std::env::temp_dir().join(format!("drift_host_import_error_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("other.cdl"), "fn speed() -> int {\n    let a = 1\n    return a;\n}\n").unwrap();
+        let src = "import \"other.cdl\" { * };\nfn main() { print(speed()); }\n";
+        let entry = dir.join("main.cdl");
+        std::fs::write(&entry, src).unwrap();
+        let entry = entry.to_string_lossy().into_owned();
+        let d = engine(&dir.to_string_lossy()).compile(src, &entry).err().expect("the missing semicolon stops the compile");
+        let shown = compile_report(&d, &entry, src, &dir.to_string_lossy());
+        let first = shown.lines().next().unwrap_or("");
+        assert!(first.contains("other.cdl:2:14:") && first.contains("[missing_semicolon]"), "{shown}");
+        assert!(shown.contains("  2 |     let a = 1"), "{shown}");
+        assert!(shown.contains("^"), "{shown}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn marked_structs_are_read_from_source() {

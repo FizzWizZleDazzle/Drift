@@ -18,6 +18,13 @@
   #drift-error pre { margin: 0; max-width: min(900px, 100%); max-height: 70vh; overflow: auto; padding: 16px;
     box-sizing: border-box; background: #000; color: #f3b0a8; border-radius: 6px; font: 13px ui-monospace, monospace;
     white-space: pre-wrap; user-select: text; }
+  #drift-problems { display: none; position: fixed; top: 8px; left: 8px; right: 8px; max-height: 40vh; overflow: auto;
+    padding: 8px 12px; box-sizing: border-box; background: rgba(40, 12, 12, 0.92); border: 1px solid #c44;
+    border-radius: 6px; color: #f3d0cc; font: 13px ui-monospace, monospace; z-index: 9; }
+  #drift-problems b { font: 600 14px system-ui, sans-serif; color: #fff; cursor: pointer; }
+  #drift-problems div { white-space: pre-wrap; margin-top: 4px; user-select: text; }
+  #drift-problems.folded { right: auto; }
+  #drift-problems.folded div { display: none; }
 </style>
 </head>
 <body>
@@ -28,6 +35,7 @@
   <div id="drift-status">Loading...</div>
 </div>
 <div id="drift-error"><h1>The game could not start</h1><pre></pre></div>
+<div id="drift-problems"><b></b></div>
 <script>
   // The loading screen until the game's first frame, and an error screen
   // instead of a black canvas when it cannot start.
@@ -50,6 +58,21 @@
       panel.querySelector('pre').textContent = text;
       panel.style.display = 'flex';
       Module.canvas.style.display = 'none';
+    },
+    // Systems that do not run because of an error: a banner over the game
+    // until the list is empty. Clicking its title folds it to one line.
+    driftProblems: function (lines) {
+      var box = document.getElementById('drift-problems');
+      while (box.children.length > 1) box.removeChild(box.lastChild);
+      box.style.display = lines.length ? 'block' : 'none';
+      box.firstChild.textContent = lines.length === 1 ? '1 system is not running (click to fold)'
+        : lines.length + ' systems are not running (click to fold)';
+      box.firstChild.onclick = function () { box.classList.toggle('folded'); };
+      lines.forEach(function (line) {
+        var d = document.createElement('div');
+        d.textContent = line;
+        box.appendChild(d);
+      });
     },
     onAbort: function (what) { Module.driftError(String(what || 'The game stopped.')); },
     onRuntimeInitialized: function () {

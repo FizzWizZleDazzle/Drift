@@ -298,6 +298,7 @@ host "drift" {
     string[] debug_views();
     float[] debug_stats();
     string[] log_recent(float, int);
+    string[] systems_down();
 
     // ==== Gameplay ====
     // Input.

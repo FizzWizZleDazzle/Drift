@@ -9,7 +9,7 @@
 //! naming no file, and a quoted name passed to one that reads an input
 //! action, naming no action.
 
-use super::{bare, call, read_game, Finding, Item, Unread};
+use super::{bare, call, every_error, read_game, report, Finding, Item, Unread};
 use candela::Diagnostic;
 use serde_json::{json, Value as Json};
 use std::collections::HashSet;
@@ -80,7 +80,10 @@ fn game_sources(dir: &Path) -> Vec<Source> {
             let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
-                if !(name.starts_with('.') || name == "build" || name.starts_with("build-")) {
+                // In the browser the game's folder can be the root of the
+                // page's file system, beside the runtime's own folders.
+                let runtime = cfg!(target_os = "emscripten") && ["dev", "proc", "tmp", "home", "drift-module"].contains(&name.as_str());
+                if !(name.starts_with('.') || name == "build" || name.starts_with("build-") || runtime) {
                     stack.push(path);
                 }
             } else if path.extension().is_some_and(|x| x == "cdl") {
@@ -164,6 +167,92 @@ fn declaration(sources: &[Source], keyword: &str, name: &str) -> Option<(usize, 
         }
     }
     None
+}
+
+/// The folder the game's scripts are read from: the entry's.
+fn script_folder(entry: &str) -> PathBuf {
+    match Path::new(entry).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A load's finding for the terminal and the page: where the item it is
+/// about is declared, with that line of source, then the message.
+pub(crate) fn describe_finding(entry: &str, f: &Finding) -> String {
+    let sources = game_sources(&script_folder(entry));
+    let at = match &f.item {
+        Item::Fn(name) => declaration(&sources, "fn", bare(name)),
+        Item::Struct(name) => declaration(&sources, "struct", bare(name)),
+        Item::Setting(_) => None,
+    };
+    match at {
+        Some((i, s, e)) => {
+            let d = Diagnostic {
+                filename: sources[i].path.to_string_lossy().into_owned(),
+                span: s..e,
+                message: f.message.split_once(": ").filter(|(c, _)| c.starts_with("drift_")).map_or(f.message.clone(), |(_, m)| m.to_owned()),
+                code: super::check_code(&f.message),
+                related: Vec::new(),
+            };
+            report::describe(&d, "")
+        }
+        None => f.message.clone(),
+    }
+}
+
+/// The file that declares `keyword name`, as an import in the entry names
+/// it: relative to the entry's folder.
+pub(crate) fn declared_in(entry: &str, keyword: &str, name: &str) -> Option<String> {
+    let folder = script_folder(entry);
+    let sources = game_sources(&folder);
+    let (i, _, _) = declaration(&sources, keyword, name)?;
+    let path = &sources[i].path;
+    Some(path.strip_prefix(&folder).unwrap_or(path).to_string_lossy().replace('\\', "/"))
+}
+
+/// The functions the game's files mark `@system`, by name, with the file
+/// each is in as the game names it. Read from the text, so a file nothing
+/// imports counts too.
+pub(crate) fn marked_systems(entry: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for s in game_sources(&script_folder(entry)) {
+        let mask = code_mask(&s.text);
+        let b = s.text.as_bytes();
+        for marker in ["@system", "@drift::system"] {
+            let mut from = 0;
+            while let Some(at) = s.text[from..].find(marker).map(|k| k + from) {
+                from = at + marker.len();
+                if !mask[at] || b.get(from).copied().is_some_and(is_word) || b.get(from) == Some(&b':') {
+                    continue;
+                }
+                // The next `fn` after the attribute and any others before it.
+                let mut i = from;
+                let mut depth = 0usize;
+                let name = loop {
+                    if i >= b.len() {
+                        break None;
+                    }
+                    match b[i] {
+                        b'(' | b'[' | b'{' if mask[i] => depth += 1,
+                        b')' | b']' | b'}' if mask[i] => depth = depth.saturating_sub(1),
+                        b'f' if depth == 0 && mask[i] && s.text[i..].starts_with("fn") && (i == 0 || !is_word(b[i - 1])) && b.get(i + 2).is_some_and(u8::is_ascii_whitespace) => {
+                            let start = i + 2 + s.text[i + 2..].len() - s.text[i + 2..].trim_start().len();
+                            let end = s.text[start..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(s.text.len(), |k| start + k);
+                            break Some(s.text[start..end].to_owned());
+                        }
+                        b';' if depth == 0 && mask[i] => break None,
+                        _ => {}
+                    }
+                    i += 1;
+                };
+                if let Some(name) = name.filter(|n| !n.is_empty()) {
+                    out.push((name, report::shown_path(&s.path.to_string_lossy())));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The line of `section.key` (or of `[section]`) in drift.toml's text.
@@ -347,8 +436,12 @@ fn code_of(message: &str) -> String {
 /// `toml` is the drift.toml the engine read, or empty when there is none.
 pub(crate) fn check(entry: &str, module_dir: &str, toml: &str) -> Vec<Json> {
     let entry_path = std::fs::canonicalize(entry).unwrap_or_else(|_| PathBuf::from(entry));
-    let game = entry_path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let sources = game_sources(&game);
+    let scripts = entry_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let sources = game_sources(&scripts);
+    // Assets are read from the folder the game runs in, the one with
+    // drift.toml, which `drift check` makes the current one; a game without
+    // drift.toml runs from its entry's folder.
+    let game = if toml.is_empty() { scripts.clone() } else { std::env::current_dir().unwrap_or_else(|_| scripts.clone()) };
     let toml_path = if toml.is_empty() { None } else { Some(std::fs::canonicalize(toml).unwrap_or_else(|_| PathBuf::from(toml))) };
     let toml_text = toml_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let mut out: Vec<Placed> = Vec::new();
@@ -368,8 +461,10 @@ pub(crate) fn check(entry: &str, module_dir: &str, toml: &str) -> Vec<Json> {
         Err(Unread::NoEntry(why)) => {
             return vec![entry_top("error", "drift_no_entry".into(), why).json()];
         }
-        Err(Unread::Compile(d, _)) => {
-            out.push(compile_error(&d, &entry_path, entry, &sources));
+        Err(Unread::Compile(d, src)) => {
+            for d in every_error(&d, entry, &src, module_dir) {
+                out.push(compile_error(&d, &entry_path, entry, &sources));
+            }
             return out.iter().map(Placed::json).collect();
         }
     };
@@ -486,6 +581,9 @@ fn compile_error(d: &Diagnostic, entry_path: &Path, entry: &str, sources: &[Sour
         end_column,
         severity: "error",
         code: d.code.clone(),
-        message: d.message.clone(),
+        message: std::iter::once(d.message.clone())
+            .chain(d.related.iter().map(|r| format!("note: {}: {}", report::where_of_related(r), r.message)))
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
