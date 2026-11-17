@@ -14,6 +14,7 @@ option(DRIFT_BUILD_TESTS "Build engine tests" ${PROJECT_IS_TOP_LEVEL})
 option(DRIFT_BACKEND_GL "Build the OpenGL / WebGL2 renderer backend" ON)
 option(DRIFT_BUILD_CANDELA "Build drift, the program that runs Candela games (bindings/candela; needs Rust)" OFF)
 option(DRIFT_BACKEND_WEBGPU "Build the WebGPU renderer backend (wgpu-native on desktop, emdawnwebgpu on the web)" OFF)
+set(DRIFT_WGPU_NATIVE_DIR "" CACHE PATH "A wgpu-native build (include/ and lib/) the WebGPU backend links instead of the pinned release")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DriftShaders.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DriftWeb.cmake)
@@ -464,6 +465,9 @@ if(DRIFT_BUILD_TESTS AND NOT EMSCRIPTEN)
     # App-level tests open a window, through SDL's offscreen driver.
     add_executable(drift_app_tests tests/main.cpp tests/test_app.cpp)
     target_link_libraries(drift_app_tests PRIVATE drift)
+    if(DRIFT_BACKEND_WEBGPU)
+        target_compile_definitions(drift_app_tests PRIVATE DRIFT_TEST_WEBGPU)
+    endif()
     add_test(NAME drift_app_tests COMMAND drift_app_tests)
     # A scheduler that hangs fails the test instead of the whole run.
     set_tests_properties(drift_app_tests PROPERTIES

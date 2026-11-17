@@ -85,10 +85,13 @@ A syntax error is logged with its line and column, and the file is ignored. A va
 | `resizable` | bool | `true` | Let the player resize the window. |
 | `high_dpi` | bool | `true` | Render at the display's native pixel density. |
 | `scale_mode` | name | `"Letterbox"` | How the logical resolution fits the window: `Letterbox`, `Stretch`, `Integer` or `Expand`, in any case. See [Rendering](../subsystems/rendering.md#resolution-and-scale-modes). |
+| `headless` | bool | `false` | Render into an offscreen frame of `width` x `height` pixels with no window on screen, for a program that shows the frames itself (an editor, a test). WebGPU only. See [Rendering](../subsystems/rendering.md#headless-frames). |
 | **[render]** | | | |
 | `backend` | string | `""` | Graphics backend: `"gl"` or `"webgpu"`. Empty picks the first in the build. See [Rendering](../subsystems/rendering.md#backends). |
 | `vsync` | bool | `true` | Wait for the display between frames. Turn it off to measure uncapped frame rates. |
 | `clear_color` | color | `[0, 0, 0, 1]` | The color every frame starts from. |
+| `gpu` | string | `""` | The GPU to render on: the first whose name contains this text. Empty lets the backend choose. WebGPU on the desktop only. |
+| `api` | string | `""` | The graphics API WebGPU renders with on the desktop: `"vulkan"`, `"d3d12"`, `"metal"` or `"gl"`. Empty lets wgpu choose. |
 | **[app]** | | | |
 | `threads` | integer | `0` | Threads for the system scheduler: `0` picks one fewer than the CPU has, at most 7; `1` runs every system on the main thread; more sets the count. The web build always uses one. |
 
@@ -171,7 +174,7 @@ for (const auto& p : app.settingsStore().problems()) {
 
 Builds with `DRIFT_DEV` (the default) watch `drift.toml` with the other assets. When you save it, the keys whose value changed in the file are applied while the game runs, and the log names them. A key removed from the file goes back to its default. A key the environment or `--set` pins keeps its value. A parse error leaves every setting as it was.
 
-Some keys only take effect on restart, and saving a change to one logs that instead: everything in `[project]`, `window.width`, `window.height`, `window.high_dpi`, `render.backend`, `render.vsync` and `app.threads`.
+Some keys only take effect on restart, and saving a change to one logs that instead: everything in `[project]`, `window.width`, `window.height`, `window.high_dpi`, `window.headless`, `render.backend`, `render.vsync`, `render.gpu`, `render.api` and `app.threads`.
 
 To react to a change of your own section, register a callback; it receives the names of the keys that changed:
 

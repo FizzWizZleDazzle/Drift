@@ -3,6 +3,7 @@
 #include <drift/Types.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,14 @@ double logClock();
 
 // The latest warnings and errors, oldest first: at most 64.
 std::vector<LogLine> recentProblems();
+
+// Receives every line as it is logged, on the thread that logs it, after
+// it went to stderr: for a program that shows the log elsewhere (an
+// editor, a file). A sink must not log itself.
+using LogSink = std::function<void(LogLevel level, const std::string& message)>;
+// Adds a sink; the id it returns removes it again.
+int addLogSink(LogSink sink);
+void removeLogSink(int id);
 
 } // namespace drift
 

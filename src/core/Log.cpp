@@ -3,7 +3,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 namespace drift {
 
@@ -30,6 +32,21 @@ Problems& problems() {
     return p;
 }
 
+struct Sinks {
+    std::mutex lock;
+    std::vector<std::pair<int, std::shared_ptr<LogSink>>> list;
+    int next = 1;
+};
+
+Sinks& sinks() {
+    static Sinks s;
+    return s;
+}
+
+// Each thread reaches the sinks once at a time, so a sink that logs
+// itself does not loop.
+thread_local bool inSink = false;
+
 } // namespace
 
 void log(LogLevel level, const char* fmt, ...) {
@@ -48,11 +65,42 @@ void log(LogLevel level, const char* fmt, ...) {
 
     std::fprintf(stderr, "%s %s\n", levelStrings[lvl], text.c_str());
 
+    if (!inSink) {
+        std::vector<std::shared_ptr<LogSink>> targets;
+        {
+            Sinks& s = sinks();
+            std::lock_guard<std::mutex> guard(s.lock);
+            for (const auto& entry : s.list) targets.push_back(entry.second);
+        }
+        inSink = true;
+        for (const auto& sink : targets) (*sink)(level, text);
+        inSink = false;
+    }
+
     if (level >= LogLevel::Warn) {
         Problems& p = problems();
         std::lock_guard<std::mutex> guard(p.lock);
         p.lines.push_back({p.next++, level, std::move(text), logClock()});
         if (p.lines.size() > kKept) p.lines.pop_front();
+    }
+}
+
+int addLogSink(LogSink sink) {
+    Sinks& s = sinks();
+    std::lock_guard<std::mutex> guard(s.lock);
+    int id = s.next++;
+    s.list.emplace_back(id, std::make_shared<LogSink>(std::move(sink)));
+    return id;
+}
+
+void removeLogSink(int id) {
+    Sinks& s = sinks();
+    std::lock_guard<std::mutex> guard(s.lock);
+    for (auto it = s.list.begin(); it != s.list.end(); ++it) {
+        if (it->first == id) {
+            s.list.erase(it);
+            return;
+        }
     }
 }
 

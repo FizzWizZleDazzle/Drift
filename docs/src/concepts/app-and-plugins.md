@@ -94,6 +94,22 @@ while (app.beginFrame()) {           // time, events, PreUpdate, Update, PostUpd
 
 Between `beginFrame()` and `endFrame()` no system is running, so the world and every resource are safe to read and change from the calling thread: input reflects this frame's events, physics has stepped and collision events are fresh, and draws queued on `RendererResource` show in this frame. `run()` is `start()` followed by this loop. In the browser `run()` hands the same two halves to the browser's frame callback.
 
+### A runner in place of the loop
+
+A plugin that decides when frames run, such as one that runs a frame each time another program asks for one, sets a runner in its `build()`. `run()` then calls it after `start()` instead of its own loop, and returns what it returns:
+
+```cpp
+app.setRunner([](App& a) {
+    while (waitUntilAFrameIsWanted()) {
+        if (!a.beginFrame()) break;
+        a.endFrame();
+    }
+    return 0;
+});
+```
+
+The last runner set wins.
+
 ### Simulating while the host works
 
 `beginFrame()` is `pollFrame()` followed by `simulate()`. A host with work of its own each frame, such as a scripting language running game logic, can call them separately and let the simulation run on a background thread meanwhile:

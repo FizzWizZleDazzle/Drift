@@ -178,6 +178,7 @@ struct SystemEntry {
     RunCondition runCondition;            // optional run condition
     bool isLambda = false;
     SystemSetId systemSet = -1;           // -1 = no set
+    std::string plugin;                   // the plugin that added it; "" = the game
 
     // Ordering constraints (Phase 5)
     std::vector<std::string> mustRunAfter;
@@ -261,6 +262,20 @@ struct App::Impl {
     // Plugins (owned)
     std::vector<Plugin*> plugins;
     std::vector<PluginGroup*> pluginGroups;
+    // The plugin whose build() or finish() runs now; systems it adds say so.
+    std::string buildingPlugin;
+
+    App::Runner runner;
+
+    // Adds a system entry to its phase, tagged with the plugin adding it.
+    void push(Phase phase, SystemEntry entry) {
+        entry.plugin = buildingPlugin;
+        systemsForPhase(phase).push_back(std::move(entry));
+    }
+
+    const std::vector<SystemEntry>& systemsForPhase(Phase phase) const {
+        return const_cast<Impl*>(this)->systemsForPhase(phase);
+    }
 
     std::vector<SystemEntry>& systemsForPhase(Phase phase) {
         switch (phase) {
@@ -592,8 +607,8 @@ App::App() : impl_(std::make_unique<Impl>()) {
     impl_->settings = addResource<Settings>();
     auto& c = impl_->config;
     bindConfig("project", c.project, {.restart = {"name", "organization", "version", "entry", "assets"}});
-    bindConfig("window", c.window, {.restart = {"width", "height", "high_dpi"}});
-    bindConfig("render", c.render, {.restart = {"backend", "vsync"}});
+    bindConfig("window", c.window, {.restart = {"width", "height", "high_dpi", "headless"}});
+    bindConfig("render", c.render, {.restart = {"backend", "vsync", "gpu", "api"}});
     bindConfig("app", c.app, {.restart = {"threads"}});
     // Window keys that apply while running.
     impl_->settings->onChange("window", [this](const std::vector<std::string>& keys) {
@@ -700,7 +715,7 @@ void App::addSystem(const char* name, Phase phase, std::function<void(App&)> fn)
     entry.phase = phase;
     entry.lambdaFn = std::move(fn);
     entry.isLambda = true;
-    impl_->systemsForPhase(phase).push_back(std::move(entry));
+    impl_->push(phase, std::move(entry));
 }
 
 void App::addResourceImpl(std::type_index type, Resource* res) {
@@ -721,7 +736,7 @@ void App::registerSystemFn(const char* name, Phase phase,
     entry.phase = phase;
     entry.deps = deps;
     entry.fn = std::move(fn);
-    impl_->systemsForPhase(phase).push_back(std::move(entry));
+    impl_->push(phase, std::move(entry));
 }
 
 void App::registerSystemFn(const char* name, Phase phase,
@@ -734,7 +749,7 @@ void App::registerSystemFn(const char* name, Phase phase,
     entry.deps = deps;
     entry.fn = std::move(fn);
     entry.runCondition = std::move(cond);
-    impl_->systemsForPhase(phase).push_back(std::move(entry));
+    impl_->push(phase, std::move(entry));
 }
 
 // ---- Event management implementation ----
@@ -829,8 +844,17 @@ Commands& App::commands() {
     return impl_->commands;
 }
 
+void App::setRunner(Runner runner) {
+    impl_->runner = std::move(runner);
+}
+
 int App::run() {
     if (!start()) return 1;
+    if (impl_->runner) {
+        int code = impl_->runner(*this);
+        DRIFT_LOG_INFO("Drift engine shut down");
+        return code;
+    }
 #ifdef __EMSCRIPTEN__
     // The browser drives frames; this call does not return.
     emscripten_set_main_loop_arg([](void* arg) {
@@ -860,16 +884,21 @@ bool App::start() {
     if (s.started) return s.running;
     s.started = true;
 
+    // drift.toml, then the environment and --set over what code changed.
+    s.settings->load();
+    s.settings->applyOverrides();
+
     // ---- SDL init ----
+    // A headless window lives on SDL's offscreen video driver: a window
+    // with a size and events, shown nowhere.
+    if (s.config.window.headless) {
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         DRIFT_LOG_ERROR("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
     s.initialised = true;
-
-    // drift.toml, then the environment and --set over what code changed.
-    s.settings->load();
-    s.settings->applyOverrides();
 
     if (!createWindowAndDevice()) {
         return false;
@@ -939,13 +968,19 @@ bool App::start() {
 
     // ---- Build plugins (deferred so window/GPU are available) ----
     buildPluginGroups();
-    for (auto* p : s.plugins) {
+    // A plugin may add plugins while it builds; those build too.
+    for (size_t i = 0; i < s.plugins.size(); ++i) {
+        Plugin* p = s.plugins[i];
+        s.buildingPlugin = p->name() ? p->name() : "";
         p->build(*this);
     }
     // ---- Finish plugins (all resources now available) ----
-    for (auto* p : s.plugins) {
+    for (size_t i = 0; i < s.plugins.size(); ++i) {
+        Plugin* p = s.plugins[i];
+        s.buildingPlugin = p->name() ? p->name() : "";
         p->finish(*this);
     }
+    s.buildingPlugin.clear();
     // Plugins bound their sections while building; overrides win over the
     // values code set in main(), and keys nothing reads are likely typos.
     s.settings->applyOverrides();
@@ -1216,10 +1251,13 @@ bool App::createWindowAndDevice() {
 
     for (const gfx::BackendInfo* b : order) {
         b->prepareWindow(s.config);
-        SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(b->windowFlags());
-        if (s.config.window.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
-        if (s.config.window.resizable) flags |= SDL_WINDOW_RESIZABLE;
-        if (s.config.window.highDpi) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        SDL_WindowFlags flags = 0;
+        if (!s.config.window.headless) {
+            flags = static_cast<SDL_WindowFlags>(b->windowFlags());
+            if (s.config.window.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+            if (s.config.window.resizable) flags |= SDL_WINDOW_RESIZABLE;
+            if (s.config.window.highDpi) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        }
 
         s.window = SDL_CreateWindow(title, w, h, flags);
         if (!s.window) {
@@ -1256,6 +1294,37 @@ std::vector<SystemTiming> App::systemTimings() const {
     }
     return out;
 }
+std::vector<SystemInfo> App::systems(Phase phase) const {
+    std::vector<SystemInfo> out;
+    for (const auto& sys : impl_->systemsForPhase(phase)) {
+        out.push_back(SystemInfo{sys.name, phase, sys.plugin, sys.systemSet});
+    }
+    return out;
+}
+
+void App::addRunCondition(Phase phase, size_t index, RunCondition condition) {
+    auto& systems = impl_->systemsForPhase(phase);
+    if (index >= systems.size() || !condition) return;
+    RunCondition& slot = systems[index].runCondition;
+    if (!slot) {
+        slot = std::move(condition);
+        return;
+    }
+    slot = [first = std::move(slot), second = std::move(condition)](const App& app) {
+        return first(app) && second(app);
+    };
+}
+
+NativeGraphics App::nativeGraphics() const {
+    return impl_->device ? impl_->device->native() : NativeGraphics{};
+}
+
+void App::setFrameSize(int32_t width, int32_t height) {
+    auto& s = *impl_;
+    if (!s.config.window.headless || !s.window || width <= 0 || height <= 0) return;
+    SDL_SetWindowSize(s.window, width, height);
+}
+
 void* App::sdlWindow() const { return impl_->window; }
 gfx::Device* App::graphicsDevice() const { return impl_->device.get(); }
 

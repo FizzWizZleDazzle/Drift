@@ -43,6 +43,10 @@ struct WindowConfig {
     bool resizable = true;
     bool highDpi = true;                 // render at the display's native pixel density
     ScaleMode scaleMode = ScaleMode::Letterbox;
+    // Render into an offscreen frame with no window on screen, for a
+    // program that shows the frames itself (an editor, a test). The frame
+    // is width x height pixels; App::setFrameSize changes it. WebGPU only.
+    bool headless = false;
 
     static void describe(reflect::TypeBuilder<WindowConfig>& t) {
         t.field("title", &WindowConfig::title)
@@ -51,7 +55,8 @@ struct WindowConfig {
          .field("fullscreen", &WindowConfig::fullscreen)
          .field("resizable", &WindowConfig::resizable)
          .field("high_dpi", &WindowConfig::highDpi)
-         .field("scale_mode", &WindowConfig::scaleMode);
+         .field("scale_mode", &WindowConfig::scaleMode)
+         .field("headless", &WindowConfig::headless);
     }
 };
 
@@ -65,10 +70,18 @@ struct RenderConfig {
     static constexpr const char* backendNames[] = {"gl", "webgpu"};
     bool vsync = true;
     ColorF clearColor = {0.f, 0.f, 0.f, 1.f};
+    // The GPU to render on: the first whose name contains this text. Empty
+    // lets the backend choose. WebGPU on the desktop only.
+    std::string gpu;
+    // The graphics API WebGPU renders with on the desktop: "vulkan",
+    // "d3d12", "metal" or "gl". Empty lets wgpu choose.
+    std::string api;
 
     static void describe(reflect::TypeBuilder<RenderConfig>& t) {
         t.field("backend", &RenderConfig::backend)
          .field("vsync", &RenderConfig::vsync)
+         .field("gpu", &RenderConfig::gpu)
+         .field("api", &RenderConfig::api)
          .field("clear_color", &RenderConfig::clearColor);
     }
 };

@@ -598,6 +598,10 @@ void glPrepareWindow(const Config&) {
 uint64_t glWindowFlags() { return SDL_WINDOW_OPENGL; }
 
 std::unique_ptr<Device> glCreate(SDL_Window* window, const Config& cfg) {
+    if (cfg.window.headless) {
+        DRIFT_LOG_WARN("gl: a headless window needs the WebGPU backend");
+        return nullptr;
+    }
     SDL_GLContext ctx = SDL_GL_CreateContext(window);
     if (!ctx) {
         DRIFT_LOG_ERROR("gl: context creation failed: %s", SDL_GetError());

@@ -118,6 +118,21 @@ app.update<bossSpawn>("boss_spawn", [](const App& app) -> bool {
 });
 ```
 
+### Conditions on systems already added
+
+`app.systems(phase)` lists a phase's systems in the order they were added: each `SystemInfo` has the system's `name`, its `phase`, its `set`, and in `plugin` the `name()` of the plugin whose `build()` or `finish()` added it (empty for a system the game added outside any plugin). `app.addRunCondition(phase, index, condition)` gives the system at that index one more condition it must meet, beside any it has. A plugin that holds back some systems, as a pause screen or an editor does, adds its conditions in `finish()`, once every plugin has added its systems:
+
+```cpp
+void finish(App& app) override {
+    auto systems = app.systems(Phase::Update);
+    for (size_t i = 0; i < systems.size(); ++i) {
+        if (systems[i].plugin.empty()) {   // the game's own
+            app.addRunCondition(Phase::Update, i, [](const App& a) { return !paused(a); });
+        }
+    }
+}
+```
+
 ### inState()
 
 The built-in `inState<T>(value)` helper creates a RunCondition that checks whether `State<T>::current` equals `value`:

@@ -116,10 +116,13 @@ struct Pending {
 
 class WebGPUDevice final : public Device {
 public:
-    WebGPUDevice(SDL_Window* window, const Config& cfg) : window_(window), vsync_(cfg.render.vsync) {}
+    WebGPUDevice(SDL_Window* window, const Config& cfg)
+        : window_(window), vsync_(cfg.render.vsync), headless_(cfg.window.headless),
+          gpu_(cfg.render.gpu), api_(cfg.render.api) {}
 
     ~WebGPUDevice() override {
         releaseFrameTexture();
+        releaseTexture(headlessFrame_);
         clearBindGroupCache();
         for (auto& [k, p] : pipelines_) wgpuRenderPipelineRelease(p);
         for (auto& [id, t] : textures_) releaseTexture(t);
@@ -153,6 +156,19 @@ public:
         }
 #endif
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+#ifndef __EMSCRIPTEN__
+        // [render] api: the one graphics API wgpu may render with.
+        WGPUInstanceExtras extras = {};
+        extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
+        if (!api_.empty()) {
+            extras.backends = apiBackend(api_);
+            if (extras.backends == WGPUInstanceBackend_All) {
+                DRIFT_LOG_ERROR("webgpu: render.api \"%s\" is not one of vulkan, d3d12, metal, gl", api_.c_str());
+                return false;
+            }
+            idesc.nextInChain = &extras.chain;
+        }
+#endif
 #ifdef __EMSCRIPTEN__
         // Blocking waits on futures (with ASYNCIFY) need this instance feature.
         WGPUInstanceFeatureName timedWait = WGPUInstanceFeatureName_TimedWaitAny;
@@ -169,8 +185,16 @@ public:
         // On the desktop the surface comes first so the adapter can present to it.
         // In the browser it comes last: creating it claims the canvas, which
         // would stop the GL backend from taking over if WebGPU fails below.
-        surface_ = createWindowSurface(instance_, window_);
-        if (!surface_.surface) return false;
+        // A headless window has no surface: frames go to a texture.
+        if (!headless_) {
+            surface_ = createWindowSurface(instance_, window_);
+            if (!surface_.surface) return false;
+        }
+#else
+        if (headless_) {
+            DRIFT_LOG_ERROR("webgpu: a headless window needs the desktop build");
+            return false;
+        }
 #endif
 
         if (!requestAdapter()) return false;
@@ -187,10 +211,15 @@ public:
             uniformAlign_ = limits.minUniformBufferOffsetAlignment;
         }
 
-        if (!chooseSurfaceConfig()) return false;
-        int32_t w = 0, h = 0;
-        drawableSize(&w, &h);
-        if (w > 0 && h > 0) configureSurface(w, h);
+        if (headless_) {
+            surfaceFormat_ = kTextureFormat;
+            surfaceCopySrc_ = true;
+        } else {
+            if (!chooseSurfaceConfig()) return false;
+            int32_t w = 0, h = 0;
+            drawableSize(&w, &h);
+            if (w > 0 && h > 0) configureSurface(w, h);
+        }
 
         createLayouts();
         createStaticResources();
@@ -210,6 +239,23 @@ public:
     }
 
     const char* backendName() const override { return "webgpu"; }
+
+    NativeGraphics native() const override {
+        NativeGraphics n;
+        n.backend = "webgpu";
+        n.api = apiName(backendType_);
+        n.instance = instance_;
+        n.adapter = adapter_;
+        n.device = device_;
+        n.queue = queue_;
+        return n;
+    }
+
+    void* nativeTexture(TextureId id) const override {
+        if (id == 0) return frameTexture_;
+        auto it = textures_.find(id);
+        return it != textures_.end() ? it->second.texture : nullptr;
+    }
 
     // ---- Textures ----------------------------------------------------------
 
@@ -381,6 +427,7 @@ public:
         int32_t w = 0, h = 0;
         drawableSize(&w, &h);
         if (w <= 0 || h <= 0) return false;
+        if (headless_) return beginHeadlessFrame(w, h);
         if (!configured_ || static_cast<uint32_t>(w) != surfaceW_ || static_cast<uint32_t>(h) != surfaceH_ ||
             reconfigure_) {
             configureSurface(w, h);
@@ -542,6 +589,12 @@ public:
     }
 
     void endFrame() override {
+        if (headless_) {
+            // Nothing to present: the frame stays readable (readPixels,
+            // nativeTexture) until the next one starts.
+            wgpuDevicePoll(device_, false, nullptr);
+            return;
+        }
         if (frameTexture_) {
 #ifndef __EMSCRIPTEN__
             wgpuSurfacePresent(surface_.surface);   // the browser presents on its own
@@ -702,6 +755,29 @@ private:
     }
 
     bool requestAdapter() {
+#ifndef __EMSCRIPTEN__
+        // [render] gpu: the first adapter whose name holds the text.
+        if (!gpu_.empty()) {
+            size_t count = wgpuInstanceEnumerateAdapters(instance_, nullptr, nullptr);
+            std::vector<WGPUAdapter> all(count);
+            wgpuInstanceEnumerateAdapters(instance_, nullptr, all.data());
+            for (WGPUAdapter a : all) {
+                WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+                bool match = false;
+                if (wgpuAdapterGetInfo(a, &info) == WGPUStatus_Success) {
+                    match = toString(info.device).find(gpu_) != std::string::npos;
+                    wgpuAdapterInfoFreeMembers(info);
+                }
+                if (match && !adapter_) {
+                    adapter_ = a;
+                } else {
+                    wgpuAdapterRelease(a);
+                }
+            }
+            if (!adapter_) DRIFT_LOG_WARN("webgpu: no GPU named like '%s'; letting wgpu choose", gpu_.c_str());
+        }
+        if (adapter_) return describeAdapter();
+#endif
         WGPURequestAdapterOptions opts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
         opts.powerPreference = WGPUPowerPreference_HighPerformance;
         opts.compatibleSurface = surface_.surface;
@@ -722,8 +798,13 @@ private:
             DRIFT_LOG_ERROR("webgpu: no suitable adapter%s%s", p.message.empty() ? "" : ": ", p.message.c_str());
             return false;
         }
+        return describeAdapter();
+    }
+
+    bool describeAdapter() {
         WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
         if (wgpuAdapterGetInfo(adapter_, &info) == WGPUStatus_Success) {
+            backendType_ = info.backendType;
             DRIFT_LOG_INFO("webgpu: adapter '%s' (%s)", toString(info.device).c_str(),
                            backendTypeName(info.backendType));
             wgpuAdapterInfoFreeMembers(info);
@@ -835,10 +916,49 @@ private:
     }
 
     void releaseFrameTexture() {
-        if (frameView_) wgpuTextureViewRelease(frameView_);
-        if (frameTexture_) wgpuTextureRelease(frameTexture_);
+        // A headless frame is headlessFrame_ itself, which outlives frames.
+        if (!headless_) {
+            if (frameView_) wgpuTextureViewRelease(frameView_);
+            if (frameTexture_) wgpuTextureRelease(frameTexture_);
+        }
         frameView_ = nullptr;
         frameTexture_ = nullptr;
+    }
+
+    // A headless frame: an offscreen texture the window's size, made again
+    // when the size changes.
+    bool beginHeadlessFrame(int32_t w, int32_t h) {
+        if (headlessFrame_.width != w || headlessFrame_.height != h) {
+            releaseTexture(headlessFrame_);
+            headlessFrame_ = makeTexture(w, h, true);
+            if (!headlessFrame_.texture) return false;
+        }
+        frameTexture_ = headlessFrame_.texture;
+        frameView_ = headlessFrame_.view;
+        surfaceW_ = static_cast<uint32_t>(w);
+        surfaceH_ = static_cast<uint32_t>(h);
+        return true;
+    }
+
+#ifndef __EMSCRIPTEN__
+    static WGPUInstanceBackend apiBackend(const std::string& api) {
+        if (api == "vulkan") return WGPUInstanceBackend_Vulkan;
+        if (api == "d3d12") return WGPUInstanceBackend_DX12;
+        if (api == "metal") return WGPUInstanceBackend_Metal;
+        if (api == "gl") return WGPUInstanceBackend_GL;
+        return WGPUInstanceBackend_All;
+    }
+#endif
+
+    static const char* apiName(WGPUBackendType type) {
+        switch (type) {
+        case WGPUBackendType_Vulkan: return "vulkan";
+        case WGPUBackendType_D3D12: return "d3d12";
+        case WGPUBackendType_Metal: return "metal";
+        case WGPUBackendType_OpenGL:
+        case WGPUBackendType_OpenGLES: return "gl";
+        default: return nullptr;
+        }
     }
 
     void createLayouts() {
@@ -1235,6 +1355,11 @@ private:
 
     SDL_Window*   window_;
     bool          vsync_;
+    bool          headless_;
+    std::string   gpu_;
+    std::string   api_;
+    WGPUBackendType backendType_ = WGPUBackendType_Undefined;
+    Texture       headlessFrame_;
     WGPUInstance  instance_ = nullptr;
     WindowSurface surface_;
     WGPUAdapter   adapter_ = nullptr;

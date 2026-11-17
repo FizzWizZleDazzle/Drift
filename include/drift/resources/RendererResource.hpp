@@ -106,6 +106,12 @@ public:
     // last frame left it. The read waits for the GPU, so do it when the
     // pixels are needed, not every frame.
     Image readTexture(TextureHandle texture) const;
+    // The backend's own object for a texture, for code that shares it with
+    // another graphics API: a WGPUTexture on WebGPU, a GL texture name on
+    // GL. The empty handle is the window's frame (with a headless window,
+    // the last frame drawn, valid until the next frame starts). nullptr
+    // when the backend has none.
+    void* nativeTexture(TextureHandle texture) const;
 
     // ---- Shaders and materials ----
     // loadShader("shaders/water") finds water.wgsl, water.frag.glsl and

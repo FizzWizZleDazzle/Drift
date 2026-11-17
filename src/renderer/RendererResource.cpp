@@ -1748,6 +1748,13 @@ void RendererResource::drawFullscreen(TextureHandle source, BlendMode blend, Mat
 // Debugging and backend access
 // =============================================================================
 
+void* RendererResource::nativeTexture(TextureHandle texture) const {
+    if (!impl_->device) return nullptr;
+    if (!texture.valid()) return impl_->device->nativeTexture(0);
+    const TextureEntry* e = impl_->textures.get(texture);
+    return e ? impl_->device->nativeTexture(e->id) : nullptr;
+}
+
 void RendererResource::captureScreenshot(const char* path) {
     if (path) impl_->screenshotPath = path;
 }

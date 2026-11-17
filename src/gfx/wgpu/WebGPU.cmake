@@ -1,7 +1,8 @@
 # WebGPU renderer backend. Included from the graphics backend block of the
 # top-level CMakeLists.txt when DRIFT_BACKEND_WEBGPU is ON.
 #
-# Desktop: prebuilt wgpu-native release (static library), pinned below.
+# Desktop: prebuilt wgpu-native release (static library), pinned below, or
+#          the build in DRIFT_WGPU_NATIVE_DIR.
 # Web:     Emscripten's emdawnwebgpu port.
 
 list(APPEND DRIFT_GFX_BACKENDS webgpu)
@@ -17,6 +18,22 @@ if(EMSCRIPTEN)
     # for the browser's asynchronous WebGPU callbacks.
     target_compile_options(drift_webgpu INTERFACE --use-port=emdawnwebgpu)
     target_link_options(drift_webgpu INTERFACE --use-port=emdawnwebgpu -sASYNCIFY)
+elseif(DRIFT_WGPU_NATIVE_DIR)
+    # A wgpu-native build of the caller's: its include/ and lib/ folders,
+    # laid out as a release archive is.
+    if(MSVC)
+        set(_wgpu_lib ${DRIFT_WGPU_NATIVE_DIR}/lib/wgpu_native.lib)
+    else()
+        set(_wgpu_lib ${DRIFT_WGPU_NATIVE_DIR}/lib/libwgpu_native.a)
+    endif()
+    if(NOT EXISTS ${_wgpu_lib} OR NOT EXISTS ${DRIFT_WGPU_NATIVE_DIR}/include/webgpu/webgpu.h)
+        message(FATAL_ERROR "DRIFT_WGPU_NATIVE_DIR: no ${_wgpu_lib} and include/webgpu/webgpu.h")
+    endif()
+    add_library(drift_wgpu_native STATIC IMPORTED)
+    set_target_properties(drift_wgpu_native PROPERTIES
+        IMPORTED_LOCATION ${_wgpu_lib}
+        INTERFACE_INCLUDE_DIRECTORIES ${DRIFT_WGPU_NATIVE_DIR}/include
+    )
 else()
     set(DRIFT_WGPU_NATIVE_VERSION "v29.0.1.1")
 
@@ -79,6 +96,9 @@ else()
         IMPORTED_LOCATION ${_wgpu_lib}
         INTERFACE_INCLUDE_DIRECTORIES ${wgpu_native_SOURCE_DIR}/include
     )
+endif()
+
+if(NOT EMSCRIPTEN)
     if(WIN32)
         target_link_libraries(drift_wgpu_native INTERFACE
             d3dcompiler ws2_32 userenv bcrypt ntdll opengl32 propsys runtimeobject)

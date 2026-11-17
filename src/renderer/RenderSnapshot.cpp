@@ -32,6 +32,7 @@ void RenderSnapshot::extract(World& world, const ComponentRegistry& registry,
     // Cameras first, so they can be placed before sprites are chosen.
     auto& cams = writeCameraBuffer();
     cams.clear();
+    cameraEntities_.clear();
 
     QueryIter camIter = world.queryIter(cameraExpr.c_str());
     while (world.queryNext(&camIter)) {
@@ -41,13 +42,20 @@ void RenderSnapshot::extract(World& world, const ComponentRegistry& registry,
             world.queryField(&camIter, 1, sizeof(Camera)));
         auto* globals = globalId ? static_cast<GlobalTransform2D*>(
             world.queryFieldOptional(&camIter, 2, sizeof(GlobalTransform2D))) : nullptr;
+        EntityId* entities = world.queryEntities(&camIter);
 
         for (int32_t i = 0; i < camIter.count; ++i) {
             if (!cameras[i].active) continue;
             cams.push_back({worldTransform(transforms, globals, i).position, cameras[i]});
+            cameraEntities_.push_back(entities ? entities[i] : InvalidEntityId);
         }
     }
     world.queryFini(&camIter);
+
+    if (cameraHook_) {
+        cameraHook_(cams, cameraEntities_);
+        cameraEntities_.resize(cams.size(), InvalidEntityId);
+    }
 
     std::stable_sort(cams.begin(), cams.end(), [](const CameraSnapshot& a, const CameraSnapshot& b) {
         return a.camera.order < b.camera.order;
@@ -78,6 +86,10 @@ void RenderSnapshot::extract(World& world, const ComponentRegistry& registry,
 
 const std::vector<SpriteEntry>& RenderSnapshot::sprites() const {
     return readSpriteBuffer();
+}
+
+void RenderSnapshot::setCameraHook(CameraHook hook) {
+    cameraHook_ = std::move(hook);
 }
 
 const std::vector<CameraSnapshot>& RenderSnapshot::cameras() const {

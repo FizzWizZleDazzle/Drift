@@ -6,6 +6,7 @@
 
 #include <drift/App.hpp>
 #include <drift/Commands.hpp>
+#include <drift/Log.hpp>
 #include <drift/Query.hpp>
 #include <drift/components/Behavior.hpp>
 #include <drift/components/Shape.hpp>
@@ -311,3 +312,126 @@ TEST(generated_tilemap_from_grid) {
     REQUIRE(app.beginFrame());
     app.endFrame();
 }
+
+namespace {
+
+int g_gameTicks = 0;
+int g_pluginTicks = 0;
+
+void gameTick() { ++g_gameTicks; }
+void pluginTick() { ++g_pluginTicks; }
+
+class TickPlugin : public Plugin {
+public:
+    void build(App& app) override { app.update<pluginTick>("plugin_tick"); }
+    DRIFT_PLUGIN(TickPlugin)
+};
+
+// Holds back every Update system the game added itself, as a pause or an
+// editor's edit mode would, from finish().
+class HoldGamePlugin : public Plugin {
+public:
+    void build(App&) override {}
+    void finish(App& app) override {
+        auto systems = app.systems(Phase::Update);
+        for (size_t i = 0; i < systems.size(); ++i) {
+            if (systems[i].plugin.empty()) {
+                app.addRunCondition(Phase::Update, i, [this](const App&) { return open; });
+            }
+        }
+    }
+    DRIFT_PLUGIN(HoldGamePlugin)
+    bool open = false;
+};
+
+} // namespace
+
+TEST(systems_say_which_plugin_added_them_and_take_more_conditions) {
+    g_gameTicks = 0;
+    g_pluginTicks = 0;
+    App app;
+    testConfig(app);
+    app.update<gameTick>("game_tick");
+    app.addPlugin<TickPlugin>();
+    auto* hold = new HoldGamePlugin();
+    app.addPlugin(hold);
+    REQUIRE(app.start());
+
+    auto systems = app.systems(Phase::Update);
+    REQUIRE(systems.size() == 2);
+    CHECK(systems[0].name == "game_tick");
+    CHECK(systems[0].plugin.empty());
+    CHECK(systems[0].phase == Phase::Update);
+    CHECK(systems[1].name == "plugin_tick");
+    CHECK(systems[1].plugin == "TickPlugin");
+
+    REQUIRE(app.beginFrame());
+    app.endFrame();
+    CHECK(g_gameTicks == 0);
+    CHECK(g_pluginTicks == 1);
+    hold->open = true;
+    REQUIRE(app.beginFrame());
+    app.endFrame();
+    CHECK(g_gameTicks == 1);
+    CHECK(g_pluginTicks == 2);
+}
+
+TEST(a_runner_drives_the_frames_in_place_of_run) {
+    g_gameTicks = 0;
+    App app;
+    testConfig(app);
+    app.update<gameTick>("game_tick");
+    app.setRunner([](App& a) {
+        for (int i = 0; i < 3; ++i) {
+            if (!a.beginFrame()) return 1;
+            a.endFrame();
+        }
+        return 7;
+    });
+    CHECK(app.run() == 7);
+    CHECK(g_gameTicks == 3);
+}
+
+TEST(log_sinks_get_every_line) {
+    std::vector<std::pair<LogLevel, std::string>> got;
+    int id = addLogSink([&](LogLevel level, const std::string& line) { got.emplace_back(level, line); });
+    DRIFT_LOG_INFO("sink test %d", 1);
+    DRIFT_LOG_WARN("sink test %d", 2);
+    removeLogSink(id);
+    DRIFT_LOG_INFO("sink test %d", 3);
+    REQUIRE(got.size() == 2);
+    CHECK(got[0].first == LogLevel::Info);
+    CHECK(got[0].second == "sink test 1");
+    CHECK(got[1].first == LogLevel::Warn);
+    CHECK(got[1].second == "sink test 2");
+}
+
+#ifdef DRIFT_TEST_WEBGPU
+// A headless window renders into a texture with no window on screen. Needs
+// a GPU; without one the test says so and passes.
+TEST(a_headless_window_renders_into_a_texture) {
+    App app;
+    testConfig(app);
+    app.config().window.headless = true;
+    app.config().render.backend = "webgpu";
+    app.config().render.clearColor = {1.f, 0.f, 0.f, 1.f};
+    app.addPlugin<RendererPlugin>();
+    if (!app.start()) {
+        std::printf("  (no WebGPU adapter here; skipped)\n");
+        return;
+    }
+    NativeGraphics native = app.nativeGraphics();
+    CHECK(std::string(native.backend) == "webgpu");
+    CHECK(native.device != nullptr);
+    CHECK(native.queue != nullptr);
+    app.setFrameSize(64, 32);
+    REQUIRE(app.beginFrame());
+    app.endFrame();
+    auto* renderer = app.getResource<RendererResource>();
+    CHECK(renderer->nativeTexture({}) != nullptr);
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(app.sdlWindow()), &w, &h);
+    CHECK(w == 64);
+    CHECK(h == 32);
+}
+#endif

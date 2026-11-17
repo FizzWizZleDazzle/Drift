@@ -10,6 +10,7 @@
 // =============================================================================
 
 #include <drift/Types.hpp>
+#include <drift/App.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -136,6 +137,14 @@ public:
     virtual void imguiRender(ImDrawData* data) = 0;
     // ImTextureID for a texture, so ImGui can draw it.
     virtual uint64_t imguiTexture(TextureId tex) const = 0;
+
+    // The backend's own objects (App::nativeGraphics).
+    virtual NativeGraphics native() const { return {}; }
+    // The backend's object for a texture: a WGPUTexture on WebGPU, a GL
+    // texture name on GL. TextureId 0 is the window's frame: the one being
+    // drawn, or with a headless window the last one drawn. nullptr when the
+    // backend has none to give.
+    virtual void* nativeTexture(TextureId tex) const { (void)tex; return nullptr; }
 };
 
 struct BackendInfo {

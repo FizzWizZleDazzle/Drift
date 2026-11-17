@@ -164,7 +164,18 @@ void drawHud(ResMut<RendererResource> r) {
 
 ## Cameras
 
-Most games use the `Camera` component (see [Camera](../components/camera.md)); the first active camera that draws to the screen drives the renderer's default camera. For direct control:
+Most games use the `Camera` component (see [Camera](../components/camera.md)); the first active camera that draws to the screen drives the renderer's default camera. A camera hook on the `RenderSnapshot` resource sees each frame's active cameras, with their entities, before they are placed, and may change, add or remove them: a debug camera, or an editor's view in place of the game's cameras.
+
+```cpp
+app.getResource<RenderSnapshot>()->setCameraHook(
+    [](std::vector<CameraSnapshot>& cameras, std::vector<EntityId>& entities) {
+        cameras.clear();
+        entities.clear();
+        cameras.push_back({freeCameraPosition, Camera{.zoom = 2.f, .active = true}});
+    });
+```
+
+For direct control:
 
 ```cpp
 CameraHandle getDefaultCamera() const;
@@ -196,6 +207,12 @@ cmd.spawn().insert(Transform2D{}, Camera{.zoom = 0.2f, .active = true, .order = 
 // Then draw it on the HUD:
 renderer->draw({.texture = minimap, .position = {1000, 16}, .layer = ScreenLayer});
 ```
+
+## Headless Frames
+
+With `headless = true` in `[window]` the game opens no window on screen: it renders each frame into an offscreen texture of `width` x `height` pixels, on SDL's offscreen video driver, so input still arrives as SDL events. A program that shows the frames itself (an editor, a test, a video encoder) uses this. `app.setFrameSize(w, h)` resizes the frame. Headless frames need the WebGPU backend.
+
+`app.nativeGraphics()` gives the WebGPU backend's own objects (`WGPUInstance`, `WGPUAdapter`, `WGPUDevice`, `WGPUQueue`) and names the graphics API it renders with, and `renderer->nativeTexture(handle)` a texture's `WGPUTexture`; the empty handle is the window's frame, which with a headless window stays readable after `endFrame()` until the next frame starts. Code that shares GPU work with another API uses them; the OpenGL backend gives none.
 
 ## Images
 
@@ -292,6 +309,10 @@ DRIFT_RENDER_BACKEND=webgpu ./build/render_showcase
 ```
 
 `DRIFT_RENDER_BACKEND` replaces the `DRIFT_RENDERER` variable of earlier versions.
+
+The desktop build links the wgpu-native release Drift pins. To link a build of your own instead (a debug build, a newer one), point the `DRIFT_WGPU_NATIVE_DIR` CMake variable at a folder laid out as a release is, with `include/` and `lib/`.
+
+On the desktop, `gpu` in `[render]` picks the GPU WebGPU renders on by name, and `api` the graphics API (`"vulkan"`, `"d3d12"`, `"metal"` or `"gl"`); both are empty by default, which lets wgpu choose.
 
 The WebGPU backend runs WGSL shaders only; see [Shaders and Effects](shaders-and-effects.md) for how to write shaders that work on both backends.
 

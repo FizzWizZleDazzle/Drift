@@ -42,6 +42,29 @@ struct SystemTiming {
     uint64_t microseconds = 0;
 };
 
+// A system the scheduler holds: its name, phase, the plugin that added it
+// and the system set it is in.
+struct SystemInfo {
+    std::string name;
+    Phase phase = Phase::Update;
+    // name() of the plugin whose build() or finish() added the system;
+    // empty for a system the game added outside any plugin.
+    std::string plugin;
+    SystemSetId set = -1;   // -1: in no set
+};
+
+// The graphics device's own objects, for code that shares GPU work with
+// another API (an encoder, an editor that shows the frames). Fields the
+// backend has none of are null.
+struct NativeGraphics {
+    const char* backend = nullptr;   // "webgpu", "gl"
+    const char* api = nullptr;       // what WebGPU renders with: "vulkan", "d3d12", "metal", "gl"
+    void* instance = nullptr;        // WGPUInstance
+    void* adapter = nullptr;         // WGPUAdapter
+    void* device = nullptr;          // WGPUDevice
+    void* queue = nullptr;           // WGPUQueue
+};
+
 // When the last frame's simulation (Update and PostUpdate) ran, on the
 // SDL performance-counter clock (SDL_GetPerformanceCounter ticks).
 // `start`/`end` bracket the part that ran in simulate() or on the
@@ -110,9 +133,17 @@ public:
     void addEventHandler(EventHandler* handler);
 
     // Runs the app until it quits: start(), then beginFrame()/endFrame()
-    // until beginFrame() returns false. Returns 0, or 1 if start() failed.
+    // until beginFrame() returns false, or the runner when one is set.
+    // Returns 0 (or what the runner returns), or 1 if start() failed.
     int run();
     void quit();
+
+    // Replaces the frame loop run() drives after start(): a plugin that
+    // decides when frames run (one each time a host asks for one, say)
+    // sets it in build(). The runner drives beginFrame()/endFrame() itself
+    // and returns run()'s result. The last one set wins.
+    using Runner = std::function<int(App&)>;
+    void setRunner(Runner runner);
 
     // Reads drift.toml for the plugins added so far without starting: the
     // sections they read are bound and checked, so settingsStore().problems()
@@ -175,6 +206,21 @@ public:
 
     // Per-system timings from the scheduler, in phase and run order.
     std::vector<SystemTiming> systemTimings() const;
+
+    // The systems of a phase, in the order they were added. The index of a
+    // system here is the one addRunCondition takes.
+    std::vector<SystemInfo> systems(Phase phase) const;
+    // Adds a condition a system must also meet to run, beside any it has:
+    // a plugin that holds back some systems (a pause, an editor's edit
+    // mode) adds it in finish(), once every plugin added its systems.
+    void addRunCondition(Phase phase, size_t index, RunCondition condition);
+
+    // The graphics device's own objects; see NativeGraphics. Empty before
+    // start() opened the device.
+    NativeGraphics nativeGraphics() const;
+    // Resizes the frame of a headless window ([window] headless), in pixels.
+    // Has no effect on a window on screen.
+    void setFrameSize(int32_t width, int32_t height);
 
     // World + Commands access
     World& world();

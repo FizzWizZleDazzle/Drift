@@ -57,6 +57,20 @@ for (const LogLine& line : recentProblems()) {
 
 `logClock()` is the log's clock: steady seconds since its first use.
 
+## Log Sinks
+
+A sink receives every line as it is logged, after it went to standard error, on the thread that logged it: for a program that shows the log somewhere else, such as an editor or a file.
+
+```cpp
+int sink = addLogSink([](LogLevel level, const std::string& line) {
+    editorConsole.push(level, line);
+});
+// ...
+removeLogSink(sink);
+```
+
+A line a sink logs itself does not reach the sinks again.
+
 ## Log Levels
 
 The `LogLevel` enum is defined in `include/drift/Types.hpp`:
