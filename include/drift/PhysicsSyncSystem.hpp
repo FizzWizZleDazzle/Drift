@@ -134,7 +134,6 @@ public:
     BodyRecord& add(EntityId e, PhysicsBody body) {
         forget(e);
         uint32_t index = static_cast<uint32_t>(e);
-        if (BodyRecord* other = recordAt(index)) forget(other->entity);   // an older generation
         if (index >= slots.size()) slots.resize(static_cast<size_t>(index) + 1, 0);
         records.push_back({});
         slots[index] = static_cast<uint32_t>(records.size());
@@ -326,6 +325,11 @@ inline void physics_sync_to_box2d(App& app) {
     // Makes the body and starts its record.
     auto make = [&](EntityId entity, const Transform2D& t, Vec2 offset, const RigidBody2D* rb,
                     const Velocity2D* vel, const PhysicsBodySettings& settings) -> PhysicsBridge::BodyRecord& {
+        // A despawned entity whose id was reused this pass still holds a body.
+        if (PhysicsBridge::BodyRecord* older = bridge->recordAt(static_cast<uint32_t>(entity))) {
+            physics->destroyBody(older->body);
+            bridge->forget(older->entity);
+        }
         BodyDef bdef;
         bdef.type = BodyType::Static;
         bdef.position = t.position + offset;
