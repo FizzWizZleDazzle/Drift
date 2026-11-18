@@ -110,6 +110,9 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
         activeEntities.push_back(id);
         // An emitter in a hierarchy emits from its place in the world.
         Vec2 worldPos = global ? global->position : local.position;
+        // Local particles live relative to the emitter; the draw adds its position.
+        bool isLocal = emitter.config.space == ParticleSpace::Local;
+        Vec2 spawnPos = isLocal ? Vec2{} : worldPos;
 
         auto it = particles->emitters.find(id);
         if (it == particles->emitters.end()) {
@@ -130,7 +133,7 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
                     if (emitter.config.spawnRate > 0.f) {
                         state.spawnAccumulator += stepDt * emitter.config.spawnRate;
                         while (state.spawnAccumulator >= 1.f && state.pool.count < state.pool.capacity) {
-                            spawnParticle(state, emitter.config, worldPos);
+                            spawnParticle(state, emitter.config, spawnPos);
                             state.spawnAccumulator -= 1.f;
                         }
                     }
@@ -176,14 +179,14 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
         state.prevPosition = emitterPos;
         state.hasPrevPosition = true;
 
-        Vec2 inheritedVel = emitterVel * emitter.config.velocityInheritance;
+        Vec2 inheritedVel = isLocal ? Vec2{} : emitterVel * emitter.config.velocityInheritance;
 
         if (emitter.playing) {
             // Continuous spawning
             if (emitter.config.spawnRate > 0.f) {
                 state.spawnAccumulator += dt * emitter.config.spawnRate;
                 while (state.spawnAccumulator >= 1.f && state.pool.count < state.pool.capacity) {
-                    spawnParticle(state, emitter.config, emitterPos, inheritedVel);
+                    spawnParticle(state, emitter.config, spawnPos, inheritedVel);
                     state.spawnAccumulator -= 1.f;
                 }
             }
@@ -197,7 +200,7 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
                     float interval = burst.interval > 0.f ? burst.interval : 999999.f;
                     while (state.burstTimers[b] >= interval || state.burstCyclesDone[b] == 0) {
                         for (int32_t c = 0; c < burst.count && state.pool.count < state.pool.capacity; ++c) {
-                            spawnParticle(state, emitter.config, emitterPos, inheritedVel);
+                            spawnParticle(state, emitter.config, spawnPos, inheritedVel);
                         }
                         state.burstCyclesDone[b]++;
                         if (burst.cycles > 0 && state.burstCyclesDone[b] >= burst.cycles) break;
@@ -258,12 +261,6 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
             // Interpolate size
             float t = pool.ages[i] / pool.lifetimes[i];
             pool.sizes[i] = pool.sizeStarts[i] + (pool.sizeEnds[i] - pool.sizeStarts[i]) * t;
-        }
-
-        // Local space: offset all particles by emitter movement
-        if (emitter.config.space == ParticleSpace::Local) {
-            // We don't have previous position stored, so local space means
-            // particles are rendered relative to emitter pos in the render pass
         }
 
         state.elapsed += dt;
