@@ -75,8 +75,8 @@ struct Camera {
     clear_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
 }
 
-/// Moves the camera smoothly toward `target`, staying still while the target is within
-/// `dead_zone` (half sizes) of the point it aims at.
+/// Moves the camera smoothly toward `target`. The target moves freely within `dead_zone`
+/// (half sizes) of the point it aims at; past that edge the camera eases along behind it.
 ///
 /// ```rust
 /// cmd.spawn([at(0.0, 0.0), Camera { .. }, CameraFollow { target: player, smoothing: 6.0, dead_zone: vec2(40.0, 24.0), .. }]);
@@ -88,7 +88,7 @@ struct CameraFollow {
     smoothing: float = 5.0,
     /// Aims this far from the target
     offset: Vec2 = Vec2 { .. },
-    /// Half size of the box the target moves in without moving the camera; once it leaves, the camera moves to center it again
+    /// Half size of the box the target moves in without moving the camera; once it pushes past an edge, the camera follows on that axis to keep the edge at the target
     dead_zone: Vec2 = Vec2 { .. },
 }
 

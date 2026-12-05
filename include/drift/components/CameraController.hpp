@@ -21,7 +21,7 @@ struct CameraFollow {
     EntityId target = InvalidEntityId;
     float smoothing = 5.f;      // lerp speed (higher = snappier)
     Vec2 offset = {};           // offset from target
-    Vec2 deadZone = {};         // don't move if target is within this range
+    Vec2 deadZone = {};         // half-size of the box the target moves in freely
 };
 
 // Keeps what the camera shows inside `area` (world units): the camera's

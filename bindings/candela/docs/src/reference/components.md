@@ -872,8 +872,8 @@ cmd.spawn([at(480.0, 270.0), Camera { zoom: 2.0, .. }]);
 
 ## CameraFollow
 
-Moves the camera smoothly toward `target`, staying still while the target is within
-`dead_zone` (half sizes) of the point it aims at.
+Moves the camera smoothly toward `target`. The target moves freely within `dead_zone`
+(half sizes) of the point it aims at; past that edge the camera eases along behind it.
 
 ```rust
 struct CameraFollow {
@@ -889,7 +889,7 @@ struct CameraFollow {
 | `target` | `Entity` | `Entity { .. }` | The entity to follow |
 | `smoothing` | `float` | `5.0` | How quickly it catches up; higher is snappier |
 | `offset` | `Vec2` | `Vec2 { .. }` | Aims this far from the target |
-| `dead_zone` | `Vec2` | `Vec2 { .. }` | Half size of the box the target moves in without moving the camera; once it leaves, the camera moves to center it again |
+| `dead_zone` | `Vec2` | `Vec2 { .. }` | Half size of the box the target moves in without moving the camera; once it pushes past an edge, the camera follows on that axis to keep the edge at the target |
 
 ```rust
 cmd.spawn([at(0.0, 0.0), Camera { .. }, CameraFollow { target: player, smoothing: 6.0, dead_zone: vec2(40.0, 24.0), .. }]);

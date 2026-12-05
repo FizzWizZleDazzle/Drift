@@ -36,14 +36,15 @@ inline void cameraFollowSystem(Res<Time> time,
 
         Vec2 desired = {targetPos.x + follow.offset.x, targetPos.y + follow.offset.y};
 
-        // Dead zone check
-        float dx = desired.x - camTransform.position.x;
-        float dy = desired.y - camTransform.position.y;
-        if (std::abs(dx) < follow.deadZone.x && std::abs(dy) < follow.deadZone.y) {
-            return;
-        }
+        // Chase only the part of the distance past the dead zone edge, so
+        // the camera eases in and out there instead of stopping and starting.
+        auto excess = [](float d, float zone) {
+            zone = std::max(zone, 0.f);
+            return d > zone ? d - zone : (d < -zone ? d + zone : 0.f);
+        };
+        float dx = excess(desired.x - camTransform.position.x, follow.deadZone.x);
+        float dy = excess(desired.y - camTransform.position.y, follow.deadZone.y);
 
-        // Smooth lerp
         float t_val = 1.f - std::exp(-follow.smoothing * dt);
         camTransform.position.x += dx * t_val;
         camTransform.position.y += dy * t_val;

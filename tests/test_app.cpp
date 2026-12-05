@@ -8,6 +8,9 @@
 #include <drift/Commands.hpp>
 #include <drift/Query.hpp>
 #include <drift/components/Behavior.hpp>
+#include <drift/components/Camera.hpp>
+#include <drift/components/CameraController.hpp>
+#include <drift/plugins/CameraPlugin.hpp>
 #include <drift/components/Shape.hpp>
 #include <drift/plugins/BehaviorPlugin.hpp>
 #include <drift/plugins/RendererPlugin.hpp>
@@ -310,4 +313,50 @@ TEST(generated_tilemap_from_grid) {
 
     REQUIRE(app.beginFrame());
     app.endFrame();
+}
+
+TEST(camera_follow_eases_out_of_the_dead_zone) {
+    App app;
+    testConfig(app);
+    World& w = app.world();
+    auto& reg = w.componentRegistry();
+    ComponentId tId = reg.has<Transform2D>() ? reg.get<Transform2D>() : w.registerComponent<Transform2D>("Transform2D");
+    ComponentId fId = w.registerComponent<CameraFollow>("CameraFollow");
+    ComponentId cId = reg.has<Camera>() ? reg.get<Camera>() : w.registerComponent<Camera>("Camera");
+    EntityId target = w.createEntity();
+    w.set<Transform2D>(target, tId, Transform2D{});
+    EntityId cam = w.createEntity();
+    w.set<Transform2D>(cam, tId, Transform2D{});
+    w.set<Camera>(cam, cId, Camera{});
+    CameraFollow follow;
+    follow.target = target;
+    follow.smoothing = 10.f;
+    follow.deadZone = {80.f, 80.f};
+    w.set<CameraFollow>(cam, fId, follow);
+    Time time;
+    time.delta = 1.f / 60.f;
+
+    // The target moves at a steady speed; the camera must move every frame
+    // once the target is past the edge, never stopping and lurching.
+    float last = 0.f, lastStep = 0.f;
+    for (int i = 0; i < 120; ++i) {
+        Transform2D tt;
+        tt.position = {float(i) * 5.f, 30.f};
+        w.set<Transform2D>(target, tId, tt);
+        cameraFollowSystem(Res<Time>(&time), QueryMut<Transform2D, CameraFollow, Camera>(w, reg), Query<Transform2D>(w, reg));
+        float x = w.get<Transform2D>(cam, tId)->position.x;
+        float stepX = x - last;
+        if (float(i) * 5.f > 100.f) {
+            CHECK(stepX > 0.f);
+            CHECK(stepX >= lastStep - 0.01f);
+            CHECK(stepX < 5.01f);
+        }
+        last = x;
+        lastStep = stepX;
+    }
+    // The target stays inside the dead zone vertically, so the camera never moves on y.
+    CHECK(w.get<Transform2D>(cam, tId)->position.y == 0.f);
+    // At steady speed the camera settles with the target just past the edge.
+    CHECK(119.f * 5.f - last > 80.f);
+    CHECK(119.f * 5.f - last < 120.f);
 }
