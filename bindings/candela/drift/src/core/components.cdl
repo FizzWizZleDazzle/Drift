@@ -507,6 +507,14 @@ struct ParticleEmitter {
     spin_max: float = 0.0,
     /// share of the emitter's own motion particles keep
     inherit_velocity: float = 0.0,
+    /// particles stop at physics shapes in `collide_mask` instead of passing through
+    collide: bool = false,
+    /// share of a colliding particle's speed into a surface it bounces back with
+    bounce: float = 0.3,
+    /// share of a colliding particle's speed along a surface it loses on each touch
+    slide: float = 0.4,
+    /// the collider categories colliding particles stop at
+    collide_mask: int = 1,
     /// particles move with the emitter
     local: bool = false,
     /// seconds simulated before the first frame

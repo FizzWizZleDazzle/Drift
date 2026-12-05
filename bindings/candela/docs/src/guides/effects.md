@@ -229,6 +229,10 @@ Every field, with its default. A pair of `_min` and `_max` picks a random value 
 | `local` | false | | True keeps live particles moving with the emitter, for engine flames on a ship |
 | `inherit_velocity` | 0.0 | 0 to 1 | The share of the emitter's own motion new particles keep |
 | `bounds` | none | world rect | Particles stop at its edges; a zero-size rect means no bounds |
+| `collide` | false | | True stops particles at physics shapes, so sparks land on the floor and smoke pools against a wall |
+| `bounce` | 0.3 | 0 to 1 | How much of a colliding particle's speed into a surface it bounces back with |
+| `slide` | 0.4 | 0 to 1 | How much of its speed along a surface a colliding particle loses on each touch |
+| `collide_mask` | 1 | categories | The collider categories colliding particles stop at |
 | `z` | 10.0 | | Draw order among sprites and shapes |
 | `seed` | 0 | | A seed for the particles' random numbers; 0 picks one |
 | `bursts` | `[]` | | Bursts on a schedule; see below |

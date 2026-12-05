@@ -58,6 +58,14 @@ struct EmitterConfig {
     Vec2 gravity = {0.f, 0.f};
     float drag = 0.f;               // velocity *= (1 - drag * dt)
 
+    // Collision with physics shapes: a particle that would pass into a shape
+    // in `collideMask` stops at its surface, keeps `bounce` of its speed into
+    // the surface and loses `slide` of its speed along it.
+    bool collide = false;
+    float bounce = 0.3f;
+    float slide = 0.4f;
+    uint32_t collideMask = 1;
+
     // Size over lifetime (lerp from start to end)
     ValueRange sizeStart = {4.f, 4.f};
     ValueRange sizeEnd = {1.f, 1.f};

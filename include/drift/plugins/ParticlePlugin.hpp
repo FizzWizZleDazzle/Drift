@@ -10,12 +10,14 @@
 #include <drift/components/GlobalTransform.hpp>
 #include <drift/components/ParticleEmitter.hpp>
 #include <drift/Query.hpp>
+#include <drift/resources/PhysicsResource.hpp>
 
 namespace drift {
 
 // New ECS-based particle system functions (defined in ParticleSystem.cpp)
 void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
                           Res<Time> time,
+                          Res<PhysicsResource> physics,
                           QueryMut<ParticleEmitter, Transform2D, Optional<GlobalTransform2D>> emitters);
 
 void particleSystemRender(Res<ParticleSystemResource> particles,
@@ -58,6 +60,10 @@ public:
             .field("velocityInheritance", &EmitterConfig::velocityInheritance)
             .field("gravity", &EmitterConfig::gravity)
             .field("drag", &EmitterConfig::drag)
+            .field("collide", &EmitterConfig::collide)
+            .field("bounce", &EmitterConfig::bounce)
+            .field("slide", &EmitterConfig::slide)
+            .field("collideMask", &EmitterConfig::collideMask)
             .field("sizeStart", &EmitterConfig::sizeStart)
             .field("sizeEnd", &EmitterConfig::sizeEnd)
             .field("initialRotation", &EmitterConfig::initialRotation)

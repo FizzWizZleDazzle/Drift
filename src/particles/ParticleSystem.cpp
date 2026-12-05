@@ -5,6 +5,7 @@
 #include <drift/resources/ParticleSystemResource.hpp>
 #include <drift/resources/RendererResource.hpp>
 #include <drift/resources/Time.hpp>
+#include <drift/resources/PhysicsResource.hpp>
 #include <drift/Resource.hpp>
 #include <drift/Query.hpp>
 #include <drift/Types.hpp>
@@ -99,6 +100,7 @@ static void spawnParticle(EmitterState& state, const EmitterConfig& config,
 // ---------------------------------------------------------------------------
 void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
                           Res<Time> time,
+                          Res<PhysicsResource> physics,
                           QueryMut<ParticleEmitter, Transform2D, Optional<GlobalTransform2D>> emitters) {
     float dt = time->delta;
 
@@ -232,9 +234,31 @@ void particleSystemUpdate(ResMut<ParticleSystemResource> particles,
                 pool.velocities[i].y *= factor;
             }
 
-            // Integrate position
-            pool.positions[i].x += pool.velocities[i].x * dt;
-            pool.positions[i].y += pool.velocities[i].y * dt;
+            // Integrate position, stopping at solid shapes when the emitter collides.
+            Vec2 step = {pool.velocities[i].x * dt, pool.velocities[i].y * dt};
+            float len = std::sqrt(step.x * step.x + step.y * step.y);
+            const PhysicsResource* world = physics.get();
+            bool stopped = false;
+            if (emitter.config.collide && world && !isLocal && len > 1e-4f) {
+                CollisionFilter filter;
+                filter.mask = emitter.config.collideMask;
+                RaycastHit hit = world->raycast(pool.positions[i], {step.x / len, step.y / len}, len, filter);
+                if (hit.hit) {
+                    Vec2 n = hit.normal;
+                    Vec2 v = pool.velocities[i];
+                    float into = v.x * n.x + v.y * n.y;
+                    Vec2 along = {v.x - into * n.x, v.y - into * n.y};
+                    float keep = 1.f - emitter.config.slide;
+                    float out = into < 0.f ? -into * emitter.config.bounce : into;
+                    pool.velocities[i] = {along.x * keep + n.x * out, along.y * keep + n.y * out};
+                    pool.positions[i] = {hit.point.x + n.x * 0.5f, hit.point.y + n.y * 0.5f};
+                    stopped = true;
+                }
+            }
+            if (!stopped) {
+                pool.positions[i].x += step.x;
+                pool.positions[i].y += step.y;
+            }
 
             // Bounds clamping
             if (emitter.config.boundsMin.x != emitter.config.boundsMax.x ||

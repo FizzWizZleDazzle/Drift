@@ -559,6 +559,10 @@ template <typename J> EmitterConfig emitterConfig(const J& j) {
     c.initialRotation = {j.value("rotation_min", 0.f), j.value("rotation_max", 0.f)};
     c.angularVelocity = {j.value("spin_min", 0.f), j.value("spin_max", 0.f)};
     c.velocityInheritance = j.value("inherit_velocity", 0.f);
+    c.collide = j.value("collide", false);
+    c.bounce = j.value("bounce", 0.3f);
+    c.slide = j.value("slide", 0.4f);
+    c.collideMask = static_cast<uint32_t>(j.value("collide_mask", int64_t(1)));
     c.space = j.value("local", false) ? ParticleSpace::Local : ParticleSpace::World;
     c.preWarmTime = j.value("prewarm", 0.f);
     Rect bounds = rectJ(field(j, "bounds"));
@@ -614,6 +618,10 @@ void emitterJson(Pack& p, const ParticleEmitter& pe) {
         p.kv("spin_min", c.angularVelocity.min);
         p.kv("spin_max", c.angularVelocity.max);
         p.kv("inherit_velocity", c.velocityInheritance);
+        p.kv("collide", c.collide);
+        p.kv("bounce", c.bounce);
+        p.kv("slide", c.slide);
+        p.kv("collide_mask", static_cast<int64_t>(c.collideMask));
         p.kv("local", c.space == ParticleSpace::Local);
         p.kv("prewarm", c.preWarmTime);
         p.key("bounds");

@@ -506,6 +506,10 @@ struct ParticleEmitter {
     spin_min: float = 0.0,
     spin_max: float = 0.0,
     inherit_velocity: float = 0.0,
+    collide: bool = false,
+    bounce: float = 0.3,
+    slide: float = 0.4,
+    collide_mask: int = 1,
     local: bool = false,
     prewarm: float = 0.0,
     bounds: Rect = Rect { .. },
@@ -547,6 +551,10 @@ struct ParticleEmitter {
 | `spin_min` | `float` | `0.0` | Slowest spin, in radians per second |
 | `spin_max` | `float` | `0.0` | Fastest spin, in radians per second |
 | `inherit_velocity` | `float` | `0.0` | share of the emitter's own motion particles keep |
+| `collide` | `bool` | `false` | particles stop at physics shapes in `collide_mask` instead of passing through |
+| `bounce` | `float` | `0.3` | share of a colliding particle's speed into a surface it bounces back with |
+| `slide` | `float` | `0.4` | share of a colliding particle's speed along a surface it loses on each touch |
+| `collide_mask` | `int` | `1` | the collider categories colliding particles stop at |
 | `local` | `bool` | `false` | particles move with the emitter |
 | `prewarm` | `float` | `0.0` | seconds simulated before the first frame |
 | `bounds` | `Rect` | `Rect { .. }` | particles stop at its edges; zero size for none |
